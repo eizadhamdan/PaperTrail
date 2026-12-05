@@ -131,7 +131,7 @@ def run_cypher_query(cypher: str, parameters: dict | None = None) -> list[dict]:
     except Exception as error:
         if getattr(error, "code", "").startswith("Neo.ClientError.Statement"):
             raise GraphQueryError(
-                "Neo4j rejected the generated Cypher query."
+                "Neo4j rejected a read-only graph query."
             ) from error
         raise GraphUnavailableError(
             "Neo4j is unavailable or the graph query failed."

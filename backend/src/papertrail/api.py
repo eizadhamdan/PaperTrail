@@ -10,8 +10,8 @@ from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from .agent import (
+    AgentBudgetExceededError,
     AgentResult,
-    GraphQueryError,
     GroundingValidationError,
     InsufficientEvidenceError,
     ModelUnavailableError,
@@ -19,7 +19,8 @@ from .agent import (
 )
 from . import chat_store
 from .config import load_gemini_model_catalog
-from .graph_store import GraphUnavailableError, check_graph_connection
+from .graph_store import GraphQueryError, GraphUnavailableError, check_graph_connection
+from .tools.vector_tool import VectorStoreUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -45,19 +46,45 @@ class VectorSource(BaseModel):
 
 class GraphQueryAttempt(BaseModel):
     kind: str
-    cypher: str
+    tool: str | None = None
+    cypher: str | None = None
     result_count: int
     parameters: dict[str, Any] | None = None
     error: str | None = None
 
 
+class AttemptTrace(BaseModel):
+    attempt: int
+    query: str
+    route: str | None = None
+    route_reason: str | None = None
+    retrieved_ids: list[str] = Field(default_factory=list)
+    scores: list[dict[str, Any]] = Field(default_factory=list)
+    grade: dict[str, Any] = Field(default_factory=dict)
+    errors: list[dict[str, str]] = Field(default_factory=list)
+
+
 class RetrievalTrace(BaseModel):
+    request_id: str | None = None
+    route: str | None = None
+    route_reason: str | None = None
+    attempt: int = 1
     graph_queries: list[GraphQueryAttempt]
     graph_result_count: int
     graph_records: list[dict[str, Any]]
     graph_results_truncated: bool
     vector_hit_count: int
     vector_sources: list[VectorSource]
+    fused_candidate_count: int = 0
+    reranked_papers: list[dict[str, Any]] = Field(default_factory=list)
+    errors: list[dict[str, str]] = Field(default_factory=list)
+    attempts: list[AttemptTrace] = Field(default_factory=list)
+    grade: dict[str, Any] | None = None
+    llm_usage: list[dict[str, Any]] = Field(default_factory=list)
+    claim_verification_enabled: bool = False
+    citation_ids: list[str] = Field(default_factory=list)
+    claim_verification: list[dict[str, Any]] = Field(default_factory=list)
+    abstained: bool = False
 
 
 class StoredMessage(ChatTurn):
@@ -109,6 +136,10 @@ def get_agent() -> PaperTrailAgent:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
     chat_store.initialize_database()
     yield
 
@@ -255,6 +286,14 @@ async def chat(request: ChatRequest) -> ChatResponse:
         raise HTTPException(
             status_code=404, detail="Conversation not found."
         ) from error
+    except AgentBudgetExceededError as error:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                "This query exceeded the per-query model-call budget. "
+                "Please simplify the request."
+            ),
+        ) from error
     except GraphUnavailableError as error:
         logger.exception("Knowledge graph query failed; refusing to generate answer")
         raise HTTPException(
@@ -264,13 +303,21 @@ async def chat(request: ChatRequest) -> ChatResponse:
                 "No answer was generated. Check that Neo4j is running and reachable."
             ),
         ) from error
+    except VectorStoreUnavailableError as error:
+        logger.exception("Semantic paper index is unavailable")
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "The semantic paper index is unavailable. "
+                "No answer was generated."
+            ),
+        ) from error
     except GraphQueryError as error:
-        logger.warning("Generated Cypher was rejected: %s", error.__cause__ or error)
+        logger.warning("Read-only graph tool query was rejected: %s", error.__cause__ or error)
         raise HTTPException(
             status_code=422,
             detail=(
-                "Neo4j rejected the generated graph query and the fallback search "
-                "could not complete. No answer was generated."
+                "Neo4j rejected a graph-tool query. No answer was generated."
             ),
         ) from error
     except ModelUnavailableError as error:

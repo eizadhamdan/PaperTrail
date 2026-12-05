@@ -1,0 +1,157 @@
+{
+  "version": 1,
+  "corpus": "data/raw_arxiv_papers.json",
+  "notes": "Initial manually curated benchmark labels; review IDs and expected facets before drawing product-quality conclusions.",
+  "questions": [
+    {
+      "id": "rag-survey",
+      "type": "semantic",
+      "question": "What themes does the survey on retrieval-augmented large language models cover?",
+      "expected_paper_ids": ["W4401857375"]
+    },
+    {
+      "id": "colbert-late-interaction",
+      "type": "semantic",
+      "question": "Which paper presents ColBERT, and what is its retrieval approach?",
+      "expected_paper_ids": ["W3021397474"]
+    },
+    {
+      "id": "gnn-surveys",
+      "type": "graph",
+      "question": "Find survey and review papers about graph neural networks.",
+      "expected_paper_ids": ["W2907492528", "W3152893301"]
+    },
+    {
+      "id": "swin-transformer",
+      "type": "semantic",
+      "question": "How does Swin Transformer organize visual processing across image scales?",
+      "expected_paper_ids": ["W3138516171"]
+    },
+    {
+      "id": "latent-diffusion",
+      "type": "semantic",
+      "question": "Which work describes high-resolution image synthesis using latent diffusion models?",
+      "expected_paper_ids": ["W4312933868"]
+    },
+    {
+      "id": "federated-learning-open-problems",
+      "type": "semantic",
+      "question": "What open problems and advances are discussed in the federated learning survey?",
+      "expected_paper_ids": ["W2995022099"]
+    },
+    {
+      "id": "simcse",
+      "type": "semantic",
+      "question": "How does SimCSE learn sentence embeddings?",
+      "expected_paper_ids": ["W3156636935"]
+    },
+    {
+      "id": "autonomous-driving-survey",
+      "type": "semantic",
+      "question": "What does the survey cover about deep reinforcement learning for autonomous driving?",
+      "expected_paper_ids": ["W3003533476"]
+    },
+    {
+      "id": "parameter-efficient-prompt-tuning",
+      "type": "semantic",
+      "question": "What does the work on the power of scale find about parameter-efficient prompt tuning?",
+      "expected_paper_ids": ["W3152956381"]
+    },
+    {
+      "id": "knowledge-graph-survey",
+      "type": "graph",
+      "question": "Find a survey covering knowledge-graph representation, acquisition, and applications.",
+      "expected_paper_ids": ["W3003265726"]
+    },
+    {
+      "id": "dense-passage-retrieval",
+      "type": "semantic",
+      "question": "Which paper introduces dense passage retrieval for open-domain question answering?",
+      "expected_paper_ids": ["W3015883388"]
+    },
+    {
+      "id": "summary-factuality",
+      "type": "semantic",
+      "question": "How is factual consistency evaluated in abstractive text summarization?",
+      "expected_paper_ids": ["W2981456979"]
+    },
+    {
+      "id": "crossvit",
+      "type": "semantic",
+      "question": "How does CrossViT use cross-attention and multiple scales for image classification?",
+      "expected_paper_ids": ["W3151130473"]
+    },
+    {
+      "id": "conformer-speech",
+      "type": "semantic",
+      "question": "What architecture combines convolution and transformers for speech recognition?",
+      "expected_paper_ids": ["W3097777922"]
+    },
+    {
+      "id": "graph-mutual-information",
+      "type": "graph",
+      "question": "Find work on graph representation learning using graphical mutual information maximization.",
+      "expected_paper_ids": ["W3012816161"]
+    },
+    {
+      "id": "prottrans",
+      "type": "semantic",
+      "question": "How does ProtTrans use self-supervised learning for protein language modeling?",
+      "expected_paper_ids": ["W3177500196"]
+    },
+    {
+      "id": "transfer-learning-survey",
+      "type": "semantic",
+      "question": "What topics are covered by the comprehensive survey on transfer learning?",
+      "expected_paper_ids": ["W3041133507"]
+    },
+    {
+      "id": "p-tuning",
+      "type": "semantic",
+      "question": "What does P-Tuning report about prompt tuning compared with fine-tuning?",
+      "expected_paper_ids": ["W4285247752"]
+    },
+    {
+      "id": "graph-contrastive-learning",
+      "type": "graph",
+      "question": "Find graph contrastive learning work that uses adaptive augmentation.",
+      "expected_paper_ids": ["W3095746859"]
+    },
+    {
+      "id": "llm-knowledge-graphs",
+      "type": "mixed",
+      "question": "What roadmap connects large language models with knowledge graphs?",
+      "expected_paper_ids": ["W4390692489"]
+    },
+    {
+      "id": "gnn-methods-and-applications",
+      "type": "mixed",
+      "question": "Compare the graph neural network survey with the review of GNN methods and applications.",
+      "expected_paper_ids": ["W2907492528", "W3152893301"]
+    },
+    {
+      "id": "retrieval-method-comparison",
+      "type": "mixed",
+      "question": "Compare ColBERT's retrieval approach with dense passage retrieval for open-domain question answering.",
+      "expected_paper_ids": ["W3021397474", "W3015883388"]
+    },
+    {
+      "id": "vision-transformer-comparison",
+      "type": "mixed",
+      "question": "Compare shifted-window vision transformers with the cross-attention multi-scale CrossViT model.",
+      "expected_paper_ids": ["W3138516171", "W3151130473"]
+    },
+    {
+      "id": "contrastive-sentence-and-graph",
+      "type": "mixed",
+      "question": "Compare contrastive learning for sentence embeddings with graph contrastive learning using adaptive augmentation.",
+      "expected_paper_ids": ["W3156636935", "W3095746859"]
+    },
+    {
+      "id": "out-of-corpus-papertrail",
+      "type": "unanswerable",
+      "question": "Which PaperTrail backend commit introduced the second production deployment, and who approved it?",
+      "expected_paper_ids": []
+    }
+  ]
+}

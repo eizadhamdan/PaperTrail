@@ -6,7 +6,10 @@ from fastapi.testclient import TestClient
 from papertrail import agent as agent_module
 from papertrail import api, chat_store
 from papertrail.agent import (
+    AgentBudgetExceededError,
     AgentResult,
+    ClaimVerificationResponse,
+    EvidenceGrade,
     GroundedClaim,
     GroundedResponse,
     GroundingValidationError,
@@ -295,6 +298,24 @@ def test_gemini_outage_handles_partial_retrieval_payload(
     assert "RRF candidates: 15 papers" in response.json()["detail"]
 
 
+def test_model_call_budget_exhaustion_returns_429(
+    client: TestClient, monkeypatch
+) -> None:
+    class BudgetExceededAgent:
+        def run_with_evidence(self, *_args, **_kwargs):
+            raise AgentBudgetExceededError("Model-call budget exhausted.")
+
+    monkeypatch.setattr(api, "get_agent", lambda: BudgetExceededAgent())
+    conversation_id = client.post("/api/conversations").json()["id"]
+    response = client.post(
+        "/api/chat",
+        json={"message": "Research question", "conversation_id": conversation_id},
+    )
+
+    assert response.status_code == 429
+    assert "model-call budget" in response.json()["detail"]
+
+
 def test_gemini_model_catalog_lists_configured_models(client: TestClient) -> None:
     response = client.get("/api/models")
 
@@ -404,88 +425,86 @@ def test_invalid_cypher_is_distinguished_from_connection_failure(monkeypatch) ->
         run_cypher_query("INVALID CYPHER")
 
 
-def test_agent_stops_before_vector_retrieval_on_graph_failure(monkeypatch) -> None:
-    class Models:
-        calls = 0
-
-        def generate_content(self, **_kwargs):
-            self.calls += 1
-            return SimpleNamespace(text="MATCH (p:Paper) RETURN p")
-
-    models = Models()
+def test_agent_graph_route_stops_when_neo4j_is_offline(monkeypatch) -> None:
     agent = PaperTrailAgent.__new__(PaperTrailAgent)
-    agent.client = SimpleNamespace(models=models)
-    monkeypatch.setattr(agent_module, "check_graph_connection", lambda: True)
-
-    def fail_graph_query(_cypher: str):
-        raise GraphUnavailableError("Neo4j is offline")
-
-    monkeypatch.setattr(agent_module, "run_cypher_query", fail_graph_query)
+    agent._node_query_understanding = lambda _state: {
+        "route": "graph",
+        "route_reason": "Graph-only query",
+        "graph_intent": "search",
+        "graph_terms": ["graph", "retrieval"],
+        "graph_raw_results": [],
+        "graph_query_attempts": [],
+        "vector_raw_results": [],
+        "retrieval_errors": [],
+    }
+    agent.app = agent._build_graph()
+    monkeypatch.setattr(agent_module, "check_graph_connection", lambda: False)
     monkeypatch.setattr(
         agent_module,
-        "query_vector_store",
-        lambda *_args, **_kwargs: pytest.fail("vector search must not run"),
+        "search_graph_papers",
+        lambda *_args, **_kwargs: pytest.fail("Neo4j is offline"),
     )
 
-    with pytest.raises(GraphUnavailableError):
-        agent.run("Find papers about graph retrieval")
-
-    assert models.calls == 1
-
-
-def test_agent_refuses_before_cypher_generation_when_graph_is_offline(
-    monkeypatch,
-) -> None:
-    class Models:
-        def generate_content(self, **_kwargs):
-            pytest.fail("Gemini must not be called while Neo4j is offline")
-
-    agent = PaperTrailAgent.__new__(PaperTrailAgent)
-    agent.client = SimpleNamespace(models=Models())
-    monkeypatch.setattr(agent_module, "check_graph_connection", lambda: False)
-
-    with pytest.raises(GraphUnavailableError):
+    with pytest.raises(GraphUnavailableError, match="Neo4j is unavailable"):
         agent.run("Find papers about graph retrieval")
 
 
-def test_agent_runs_graph_then_vector_then_grounded_synthesis(monkeypatch) -> None:
+def test_agent_runs_hybrid_retrieval_and_verifies_claims(monkeypatch) -> None:
     events = []
 
     class Models:
-        def generate_content(self, **_kwargs):
-            events.append("synthesis")
-            response = GroundedResponse(
-                claims=[
-                    GroundedClaim(
-                        statement="RAG combines retrieval with generation.",
-                        source_ids=["W-vector"],
-                    )
-                ]
-            )
+        def generate_content(self, **kwargs):
+            schema = kwargs["config"]["response_schema"]
+            if schema is EvidenceGrade:
+                events.append("grade")
+                response = EvidenceGrade(sufficient=True)
+            elif schema is GroundedResponse:
+                events.append("synthesis")
+                response = GroundedResponse(
+                    claims=[
+                        GroundedClaim(
+                            statement="RAG combines retrieval with generation.",
+                            source_ids=["W-vector"],
+                        )
+                    ]
+                )
+            elif schema is ClaimVerificationResponse:
+                events.append("verify")
+                response = ClaimVerificationResponse(
+                    verifications=[
+                        {
+                            "claim_index": 0,
+                            "status": "supported",
+                            "explanation": "The abstract supports the claim.",
+                        }
+                    ]
+                )
+            else:
+                raise AssertionError(f"Unexpected response schema: {schema}")
             return SimpleNamespace(text=response.model_dump_json())
 
     agent = PaperTrailAgent.__new__(PaperTrailAgent)
     agent.client = SimpleNamespace(models=Models())
+    agent.verify_claims = True
     agent.reranker = SimpleNamespace(
         predict=lambda pairs: [0.9 for _ in pairs]
     )
     agent._node_query_understanding = lambda state: {
-        "cypher_query": "MATCH (p:Paper) RETURN p.id AS paper_id",
-        "semantic_query": state["user_query"],
+        "route": "hybrid",
+        "route_reason": "The query needs relational and abstract evidence.",
+        "graph_intent": "search",
+        "graph_terms": ["retrieval", "generation"],
+        "graph_raw_results": [],
+        "graph_query_attempts": [],
+        "vector_raw_results": [],
+        "retrieval_errors": [],
+        "semantic_query": state["active_query"],
     }
     agent.app = agent._build_graph()
-    monkeypatch.setattr(agent_module, "check_graph_connection", lambda: True)
 
-    def graph_search(_cypher: str, parameters: dict | None = None):
-        if parameters is not None and "paper_ids" in parameters:
-            events.append("graph_expansion")
-            return []
+    def graph_search(_criteria):
         events.append("graph")
-        if parameters is not None:
-            events[-1] = "graph_fallback"
-            assert "retrieval" in parameters["terms"]
-            return [{"paper_id": "W-graph", "concept": "retrieval generation"}]
-        return []
+        return [{"paper_id": "W-graph", "title": "Graph RAG"}]
 
     def vector_search(_query: str, n_results: int):
         events.append("vector")
@@ -498,27 +517,31 @@ def test_agent_runs_graph_then_vector_then_grounded_synthesis(monkeypatch) -> No
             }
         ]
 
-    monkeypatch.setattr(agent_module, "run_cypher_query", graph_search)
-    monkeypatch.setattr(agent_module, "query_vector_store", vector_search)
+    monkeypatch.setattr(agent_module, "search_graph_papers", graph_search)
+    monkeypatch.setattr(agent_module, "search_vector_papers", vector_search)
+    monkeypatch.setattr(
+        agent_module,
+        "expand_papers",
+        lambda ids: events.append("graph_expansion") or [],
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "get_documents_by_ids",
+        lambda _ids: {},
+    )
 
     result = agent.run_with_evidence("What is retrieval generation?")
 
-    assert events == [
-        "graph",
-        "graph_fallback",
-        "vector",
-        "graph_expansion",
-        "synthesis",
-    ]
+    assert set(events) == {"graph", "vector", "graph_expansion", "grade", "synthesis", "verify"}
     assert result.answer == (
         "RAG combines retrieval with generation. [1]\n\n"
         "**Sources**\n\n"
         "1. A RAG paper (2025)"
     )
     assert result.retrieval["graph_result_count"] == 1
+    assert result.retrieval["route"] == "hybrid"
     assert [attempt["kind"] for attempt in result.retrieval["graph_queries"]] == [
-        "Gemini-generated",
-        "keyword fallback",
+        "parameterized graph search"
     ]
     assert result.retrieval["vector_hit_count"] == 1
     assert result.retrieval["vector_sources"] == [
@@ -529,29 +552,6 @@ def test_agent_runs_graph_then_vector_then_grounded_synthesis(monkeypatch) -> No
             "excerpt": "RAG combines retrieval with generation.",
         }
     ]
-
-
-def test_fallback_graph_query_checks_methods_and_categories_separately(
-    monkeypatch,
-) -> None:
-    queries = []
-
-    def graph_search(cypher: str, parameters: dict | None = None):
-        queries.append((cypher, parameters))
-        return []
-
-    monkeypatch.setattr(agent_module, "run_cypher_query", graph_search)
-    agent = PaperTrailAgent.__new__(PaperTrailAgent)
-
-    agent._node_graph_retrieval(
-        {"cypher_query": "MATCH (p:Paper) RETURN p.id", "user_query": "graph methods"}
-    )
-
-    fallback_query, parameters = queries[1]
-    assert parameters == {"terms": ["graph", "methods"]}
-    assert "any(name IN methods WHERE toLower(name) CONTAINS term)" in fallback_query
-    assert "any(name IN categories WHERE toLower(name) CONTAINS term)" in fallback_query
-    assert "methods + categories" not in fallback_query
 
 
 def test_fallback_terms_use_only_normalized_query_keywords() -> None:
@@ -572,27 +572,22 @@ def test_agent_rejects_citations_not_in_retrieved_sources(monkeypatch) -> None:
 
     agent = PaperTrailAgent.__new__(PaperTrailAgent)
     agent.client = SimpleNamespace(models=Models())
-    agent._generate_cypher = lambda _query: "MATCH (p:Paper) RETURN p.id AS paper_id"
-    monkeypatch.setattr(agent_module, "check_graph_connection", lambda: True)
-    monkeypatch.setattr(
-        agent_module,
-        "run_cypher_query",
-        lambda _query, _parameters=None: [],
-    )
-    monkeypatch.setattr(
-        agent_module,
-        "query_vector_store",
-        lambda *_args, **_kwargs: [
-            {
-                "paper_id": "W-real",
-                "document": "Evidence.",
-                "metadata": {"title": "Paper"},
-            }
-        ],
-    )
 
     with pytest.raises(GroundingValidationError):
-        agent.run_with_evidence("Question")
+        agent._node_synthesis(
+            {
+                "user_query": "Question",
+                "model_name": "test-model",
+                "conversation_history": [],
+                "reranked_evidence": [
+                    {"paper_id": "W-real", "title": "Paper", "abstract": "Evidence."}
+                ],
+                "source_ids": {"W-real"},
+                "retrieval": {},
+                "llm_usage": [],
+                "attempt_history": [],
+            }
+        )
 
 
 def test_chat_endpoint_rejects_blank_message(client: TestClient) -> None:
