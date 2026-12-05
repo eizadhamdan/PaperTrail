@@ -1,9 +1,14 @@
 # Application entry point / CLI interface
+import logging
 import sys
 from .agent import PaperTrailAgent
 
 
 def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
     print("======================================================")
     print("   PaperTrail: Agentic GraphRAG Research Engine       ")
     print("======================================================\n")

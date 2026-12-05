@@ -1,0 +1,418 @@
+import logging
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from papertrail import agent as agent_module
+from papertrail.agent import (
+    AgentResult,
+    ClaimVerificationResponse,
+    EvidenceGrade,
+    GroundedClaim,
+    GroundingValidationError,
+    PaperTrailAgent,
+    QueryPlan,
+)
+from papertrail.graph_store import GraphUnavailableError
+from papertrail.tools.vector_tool import VectorStoreUnavailableError
+
+
+def _route_plan(mode: str) -> dict:
+    return {
+        "route": mode,
+        "route_reason": f"test {mode} route",
+        "graph_intent": "search",
+        "graph_terms": ["graph", "retrieval"],
+        "graph_author": "",
+        "graph_paper_id": "",
+        "semantic_query": "graph retrieval",
+        "graph_raw_results": [],
+        "graph_query_attempts": [],
+        "vector_raw_results": [],
+        "retrieval_errors": [],
+        "fused_paper_ids": [],
+        "expanded_graph_context": {},
+        "reranked_evidence": [],
+        "source_ids": set(),
+        "llm_usage": [],
+    }
+
+
+def _agent_with_route(mode: str, events: list[str]) -> PaperTrailAgent:
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    barrier = threading.Barrier(2) if mode == "hybrid" else None
+
+    def plan(_state):
+        return _route_plan(mode)
+
+    def graph(_state):
+        events.append("graph")
+        if barrier:
+            barrier.wait(timeout=2)
+        return {
+            "graph_raw_results": [{"paper_id": "W-graph"}],
+            "graph_query_attempts": [{"kind": "test", "result_count": 1}],
+            "retrieval_errors": [],
+        }
+
+    def semantic(_state):
+        events.append("semantic")
+        if barrier:
+            barrier.wait(timeout=2)
+        return {
+            "vector_raw_results": [
+                {"paper_id": "W-vector", "document": "abstract", "metadata": {}}
+            ]
+        }
+
+    def rerank(state):
+        return {
+            "reranked_evidence": [{"paper_id": "W-evidence", "score": 0.9}],
+            "source_ids": {"W-evidence"},
+            "retrieval": {
+                "graph_result_count": len(state.get("graph_raw_results", [])),
+                "vector_hit_count": len(state.get("vector_raw_results", [])),
+            },
+        }
+
+    agent._node_query_understanding = plan
+    agent._node_graph_retrieval = graph
+    agent._node_semantic_retrieval = semantic
+    agent._node_graph_expansion = lambda _state: {"expanded_graph_context": {}}
+    agent._node_reranker = rerank
+    agent._node_evidence_grader = lambda _state: {
+        "current_grade": EvidenceGrade(sufficient=True),
+        "attempt_history": [{"attempt": 1}],
+    }
+    agent._node_synthesis = lambda state: {
+        "result": AgentResult("answer", state["retrieval"])
+    }
+    agent._node_verify_claims = lambda state: {"result": state["result"]}
+    agent.app = agent._build_graph()
+    return agent
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_events"),
+    [
+        ("graph", ["graph"]),
+        ("semantic", ["semantic"]),
+        ("hybrid", ["graph", "semantic"]),
+    ],
+)
+def test_router_invokes_only_selected_retrievers(mode, expected_events) -> None:
+    events = []
+    agent = _agent_with_route(mode, events)
+
+    result = agent.app.invoke(
+        {
+            "user_query": "graph retrieval",
+            "active_query": "graph retrieval",
+            "model_name": "test-model",
+            "request_id": "test",
+            "retry_count": 0,
+            "max_retries": 1,
+            "attempt_history": [],
+            "llm_usage": [],
+        }
+    )
+
+    assert sorted(events) == sorted(expected_events)
+    assert result["result"].answer == "answer"
+
+
+def test_semantic_route_does_not_probe_neo4j(monkeypatch) -> None:
+    monkeypatch.setattr(
+        agent_module,
+        "check_graph_connection",
+        lambda: pytest.fail("semantic route must not check Neo4j"),
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            text=QueryPlan(
+                mode="semantic",
+                reason="The question asks about abstract meaning.",
+                semantic_query="retrieval augmented generation",
+            ).model_dump_json()
+        ),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+
+    result = agent._node_query_understanding(
+        {
+            "user_query": "What does this abstract mean?",
+            "active_query": "What does this abstract mean?",
+            "model_name": "test-model",
+            "request_id": "test",
+            "llm_usage": [],
+        }
+    )
+
+    assert result["route"] == "semantic"
+    assert result["semantic_query"] == "retrieval augmented generation"
+    assert result["graph_terms"] == []
+
+
+def test_ambiguous_plan_explicitly_falls_back_to_hybrid(monkeypatch) -> None:
+    plan = QueryPlan(
+        mode="semantic",
+        reason="The request could need both relationships and abstracts.",
+        ambiguous=True,
+        semantic_query="graph retrieval",
+        graph_terms=["graph", "retrieval"],
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: SimpleNamespace(text=plan.model_dump_json()),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+
+    result = agent._node_query_understanding(
+        {
+            "user_query": "Question",
+            "active_query": "Question",
+            "model_name": "test-model",
+            "request_id": "test",
+            "llm_usage": [],
+        }
+    )
+
+    assert result["route"] == "hybrid"
+    assert result["route_reason"].startswith("Ambiguous request")
+
+
+def test_invalid_structured_route_fails_explicitly(monkeypatch) -> None:
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: SimpleNamespace(text='{"mode":"cypher"}'),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+
+    with pytest.raises(GroundingValidationError, match="invalid retrieval plan"):
+        agent._node_query_understanding(
+            {
+                "user_query": "Question",
+                "active_query": "Question",
+                "model_name": "test-model",
+                "request_id": "test",
+                "llm_usage": [],
+            }
+        )
+
+
+def test_retry_is_bounded_and_requires_a_new_query() -> None:
+    state = {
+        "current_grade": EvidenceGrade(
+            sufficient=False,
+            rewritten_query="a focused retrieval query",
+        ),
+        "active_query": "original query",
+        "user_query": "original query",
+        "retry_count": 0,
+        "max_retries": 1,
+        "attempt_history": [{"query": "original query"}],
+        "reranked_evidence": [],
+    }
+
+    assert PaperTrailAgent._next_after_grade(state) == "rewrite_query"
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    update = agent._node_rewrite_query(state)
+    assert update == {"active_query": "a focused retrieval query", "retry_count": 1}
+
+    state.update(update)
+    state["attempt_history"].append({"query": state["active_query"]})
+    assert PaperTrailAgent._next_after_grade(state) == "abstain"
+
+
+def test_model_call_budget_is_enforced() -> None:
+    state = {
+        "llm_usage": [{}] * agent_module.MAX_MODEL_CALLS_PER_QUERY,
+    }
+
+    with pytest.raises(agent_module.AgentBudgetExceededError, match="budget"):
+        PaperTrailAgent._ensure_model_budget(state)
+
+
+def test_repeated_rewrite_does_not_loop() -> None:
+    state = {
+        "current_grade": EvidenceGrade(
+            sufficient=False,
+            rewritten_query="original query",
+        ),
+        "active_query": "different query",
+        "user_query": "original query",
+        "retry_count": 0,
+        "max_retries": 1,
+        "attempt_history": [
+            {"query": "original query"},
+            {"query": "different query"},
+        ],
+        "reranked_evidence": [{"paper_id": "W1"}],
+    }
+
+    assert PaperTrailAgent._next_after_grade(state) == "synthesis"
+
+
+def test_node_traces_record_shape_and_timing_without_prompt_text(caplog) -> None:
+    prompt = "private query text"
+
+    def node(_state):
+        return {"vector_raw_results": [{"paper_id": "W1"}]}
+
+    with caplog.at_level(logging.INFO, logger=agent_module.__name__):
+        PaperTrailAgent._traced_node("semantic_retrieval", node)(
+            {"user_query": prompt, "request_id": "trace-id"}
+        )
+
+    record = next(
+        record
+        for record in caplog.records
+        if getattr(record, "agent_node", None) == "semantic_retrieval"
+    )
+    assert record.agent_request_id == "trace-id"
+    assert record.agent_duration_ms >= 0
+    assert record.agent_input_fields == ["request_id", "user_query"]
+    assert record.agent_output_fields == ["vector_raw_results"]
+    assert prompt not in record.getMessage()
+
+
+def test_hybrid_route_continues_with_vector_when_graph_is_unavailable(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        agent_module,
+        "search_graph_papers",
+        lambda _criteria: (_ for _ in ()).throw(
+            GraphUnavailableError("Neo4j is offline")
+        ),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent._node_semantic_retrieval = lambda _state: {
+        "vector_raw_results": [{"paper_id": "W-vector"}]
+    }
+
+    result = agent._node_hybrid_retrieval(
+        {
+            "route": "hybrid",
+            "graph_intent": "search",
+            "graph_terms": ["graph"],
+            "request_id": "test",
+        }
+    )
+
+    assert result["graph_raw_results"] == []
+    assert result["vector_raw_results"] == [{"paper_id": "W-vector"}]
+    assert result["retrieval_errors"][0]["tool"] == "graph"
+
+
+def test_hybrid_route_continues_with_graph_when_vector_is_unavailable() -> None:
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent._node_graph_retrieval = lambda _state: {
+        "graph_raw_results": [{"paper_id": "W-graph"}],
+        "retrieval_errors": [],
+    }
+    agent._node_semantic_retrieval = lambda _state: (_ for _ in ()).throw(
+        VectorStoreUnavailableError("Chroma is offline")
+    )
+
+    result = agent._node_hybrid_retrieval(
+        {"request_id": "test", "route": "hybrid"}
+    )
+
+    assert result["graph_raw_results"] == [{"paper_id": "W-graph"}]
+    assert result["vector_raw_results"] == []
+    assert result["retrieval_errors"][0]["tool"] == "vector"
+
+
+def test_verifier_removes_unsupported_claims(monkeypatch) -> None:
+    response = ClaimVerificationResponse(
+        verifications=[
+            {"claim_index": 0, "status": "unsupported", "explanation": "No support."},
+            {"claim_index": 1, "status": "supported", "explanation": "Supported."},
+        ]
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            text=response.model_dump_json()
+        ),
+    )
+    evidence = [
+        {"paper_id": "W1", "title": "First", "abstract": "Abstract one."},
+        {"paper_id": "W2", "title": "Second", "abstract": "Abstract two."},
+    ]
+    claims = [
+        GroundedClaim(statement="Unsupported claim.", source_ids=["W1"]),
+        GroundedClaim(statement="Supported claim.", source_ids=["W2"]),
+    ]
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+    agent.verify_claims = True
+
+    result = agent._node_verify_claims(
+        {
+            "grounded_claims": claims,
+            "reranked_evidence": evidence,
+            "result": AgentResult("old answer", {}),
+            "model_name": "test-model",
+            "llm_usage": [],
+        }
+    )
+
+    assert result["result"].answer.startswith("Supported claim.")
+    assert result["result"].retrieval["citation_ids"] == ["W2"]
+    assert [
+        item["status"]
+        for item in result["result"].retrieval["claim_verification"]
+    ] == ["unsupported", "supported"]
+
+
+def test_verifier_abstains_when_no_claim_has_cited_abstracts() -> None:
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+    agent.verify_claims = True
+
+    result = agent._node_verify_claims(
+        {
+            "grounded_claims": [
+                GroundedClaim(statement="A claim.", source_ids=["W1"])
+            ],
+            "reranked_evidence": [{"paper_id": "W1", "title": "Paper"}],
+            "result": AgentResult("old answer", {}),
+            "model_name": "test-model",
+            "llm_usage": [],
+        }
+    )
+
+    assert result["result"].retrieval["abstained"] is True
+    assert "cannot provide a grounded answer" in result["result"].answer
+
+
+def test_claim_verification_is_disabled_by_default() -> None:
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    state = {
+        "grounded_claims": [
+            GroundedClaim(statement="A claim.", source_ids=["W1"])
+        ],
+        "reranked_evidence": [
+            {"paper_id": "W1", "title": "Paper", "abstract": "Abstract."}
+        ],
+        "result": AgentResult("Existing grounded answer", {}),
+        "model_name": "test-model",
+        "llm_usage": [],
+    }
+
+    result = agent._node_verify_claims(state)
+
+    assert result["result"].answer == "Existing grounded answer"
+    assert result["result"].retrieval["claim_verification_enabled"] is False
+    assert result["result"].retrieval["claim_verification"][0]["status"] == "skipped"

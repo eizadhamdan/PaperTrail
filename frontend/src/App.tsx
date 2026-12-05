@@ -532,12 +532,101 @@ function App() {
                         <summary>
                           <span>Retrieval evidence</span>
                           <span className="retrieval-counts">
+                            {message.retrieval.route
+                              ? `${message.retrieval.route} · `
+                              : ""}
                             Neo4j {message.retrieval.graph_result_count} rows
                             <span aria-hidden="true"> · </span>
                             ChromaDB {message.retrieval.vector_hit_count} papers
+                            {message.retrieval.attempts &&
+                            message.retrieval.attempts.length > 1
+                              ? ` · ${message.retrieval.attempts.length} attempts`
+                              : ""}
                           </span>
                         </summary>
                         <div className="retrieval-body">
+                          {message.retrieval.route_reason && (
+                            <p className="retrieval-note">
+                              Route: {message.retrieval.route_reason}
+                            </p>
+                          )}
+                          {message.retrieval.attempts &&
+                            message.retrieval.attempts.length > 0 && (
+                              <section className="retrieval-section">
+                                <h4>Agent attempts</h4>
+                                {message.retrieval.attempts.map((attempt) => (
+                                  <details
+                                    className="retrieval-query"
+                                    key={`attempt-${attempt.attempt}`}
+                                  >
+                                    <summary>
+                                      Attempt {attempt.attempt} ·{" "}
+                                      {attempt.route ?? "unknown route"} ·{" "}
+                                      {attempt.grade.sufficient
+                                        ? "sufficient evidence"
+                                        : "evidence incomplete"}
+                                    </summary>
+                                    <p className="retrieval-note">
+                                      Query: {attempt.query}
+                                    </p>
+                                    {attempt.grade.missing_facets &&
+                                      attempt.grade.missing_facets.length > 0 && (
+                                        <p className="retrieval-note">
+                                          Missing:{" "}
+                                          {attempt.grade.missing_facets.join(
+                                            "; ",
+                                          )}
+                                        </p>
+                                      )}
+                                    {attempt.grade.rewritten_query && (
+                                      <p className="retrieval-note">
+                                        Retry query:{" "}
+                                        {attempt.grade.rewritten_query}
+                                      </p>
+                                    )}
+                                    {attempt.retrieved_ids.length > 0 && (
+                                      <p className="retrieval-note">
+                                        Evidence IDs:{" "}
+                                        {attempt.retrieved_ids.join(", ")}
+                                      </p>
+                                    )}
+                                    {attempt.errors.map((error, index) => (
+                                      <p
+                                        className="retrieval-note"
+                                        key={`${error.tool}-${index}`}
+                                      >
+                                        {error.tool}: {error.error}
+                                      </p>
+                                    ))}
+                                  </details>
+                                ))}
+                              </section>
+                            )}
+                          {message.retrieval.claim_verification &&
+                            message.retrieval.claim_verification.length > 0 && (
+                              <section className="retrieval-section">
+                                <h4>
+                                  Claim verification
+                                  {message.retrieval.claim_verification_enabled
+                                    ? ""
+                                    : " (disabled)"}
+                                </h4>
+                                {message.retrieval.claim_verification.map(
+                                  (verification) => (
+                                    <p
+                                      className="retrieval-note"
+                                      key={`claim-${verification.claim_index}`}
+                                    >
+                                      Claim {verification.claim_index + 1}:{" "}
+                                      {verification.status}
+                                      {verification.explanation
+                                        ? ` — ${verification.explanation}`
+                                        : ""}
+                                    </p>
+                                  ),
+                                )}
+                              </section>
+                            )}
                           <section className="retrieval-section">
                             <h4>Knowledge graph</h4>
                             {message.retrieval.graph_queries.map(
@@ -547,11 +636,14 @@ function App() {
                                   key={`${attempt.kind}-${index}`}
                                 >
                                   <summary>
-                                    {attempt.kind} · {attempt.result_count} rows
+                                    {attempt.tool ?? attempt.kind} ·{" "}
+                                    {attempt.result_count} rows
                                   </summary>
-                                  <pre>
-                                    <code>{attempt.cypher}</code>
-                                  </pre>
+                                  {attempt.cypher && (
+                                    <pre>
+                                      <code>{attempt.cypher}</code>
+                                    </pre>
+                                  )}
                                   {attempt.error && (
                                     <p className="retrieval-note">
                                       {attempt.error}
@@ -575,8 +667,15 @@ function App() {
                             )}
                             {message.retrieval.graph_records.length === 0 ? (
                               <p className="retrieval-note">
-                                The graph traversal ran but returned no matching
-                                rows.
+                                {message.retrieval.route === "semantic"
+                                  ? "Graph retrieval was not selected for this question."
+                                  : message.retrieval.errors?.some(
+                                        (error) =>
+                                          error.tool === "graph" ||
+                                          error.tool === "graph_expansion",
+                                      )
+                                    ? "Graph retrieval was unavailable for this request."
+                                    : "The graph retrieval ran but returned no matching rows."}
                               </p>
                             ) : (
                               <div className="graph-records">

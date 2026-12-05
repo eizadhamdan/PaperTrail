@@ -8,9 +8,10 @@ For the overall architecture and the GraphRAG concepts used here, see the [repos
 
 - `src/papertrail/api.py`: FastAPI application. It exposes conversation CRUD, chat, and health endpoints.
 - `src/papertrail/chat_store.py`: SQLite schema and persistence operations for conversations and ordered messages.
-- `src/papertrail/agent.py`: Runs graph retrieval before vector retrieval, requires structured claims cited with retrieved paper IDs, and returns both an answer and retrieval trace.
+- `src/papertrail/agent.py`: Uses a structured Gemini plan to select graph, semantic, or hybrid retrieval; grades evidence, permits one focused retry, synthesizes cited claims, and optionally verifies claim support when abstracts are available.
 - `src/papertrail/graph_store.py`: Creates the Neo4j driver, imports graph triples, and executes Cypher.
 - `src/papertrail/vector_store.py`: Imports precomputed embeddings to ChromaDB and performs vector retrieval. The embedding model is cached for reuse within the process.
+- `src/papertrail/tools/`: Typed graph and vector retrieval contracts. Graph tools use fixed parameterized read queries and cap result sizes.
 - `src/papertrail/graph_extractor.py`: Builds author, category, and method relationships from paper JSON; Gemini can enrich the concepts.
 - `src/papertrail/embedding_generator.py`: Generates normalized abstract embeddings using SentenceTransformers.
 - `src/papertrail/arxiv_fetcher.py`: Colab-oriented collection/preprocessing script. It currently imports Google Colab utilities and is not a local command-line fetcher.
@@ -36,6 +37,7 @@ CHROMA_PERSIST_DIR=./chroma_db
 EMBEDDING_MODEL_NAME=BAAI/bge-small-en-v1.5
 FRONTEND_ORIGIN=http://localhost:5173
 CHAT_HISTORY_DB=./data/chat_history.sqlite3
+PAPERTRAIL_VERIFY_CLAIMS=false
 ```
 
 `CHROMA_PERSIST_DIR` is relative to the backend process working directory. The default `./chroma_db` points to this folder's local persistent store. That store is generated/local state and is ignored by Git.
@@ -70,13 +72,15 @@ The API listens at `http://127.0.0.1:8000` by default. Useful routes:
 - `DELETE /api/conversations/{id}` deletes the conversation and its messages.
 - `POST /api/chat` accepts JSON such as `{"message":"Find papers about graph neural networks","conversation_id":"..."}` and returns the answer, retrieval trace, and stored user/assistant messages.
 
-`POST /api/chat` also accepts an optional `model_id`, which must match an entry in the model catalog. The selected model is used for both graph-query generation and answer synthesis; omitted IDs use `default_model`. Transient Gemini failures are retried up to three times with exponential backoff.
+`POST /api/chat` also accepts an optional `model_id`, which must match an entry in the model catalog. The selected model is used for planning, evidence grading, and synthesis; when enabled, it is also used for claim verification. Omitted IDs use `default_model`. Each query is limited to six logical Gemini calls (the one-retry path with verification enabled) and each call is retried up to three times for transient failures with exponential backoff.
 
 Chat input is limited to 4,000 characters. The backend loads up to the latest 12 stored turns as synthesis context; the browser cannot supply or alter that history through the chat request.
 
-Before query planning, the agent probes Neo4j; if it is unavailable, the request is rejected before calling Gemini. If Neo4j becomes unreachable during traversal, `POST /api/chat` returns HTTP `503` and stops. If Gemini's generated Cypher is rejected or returns zero rows, the agent tries a read-only keyword fallback. If that fallback also fails, the API returns HTTP `422` without an answer. The user message is kept in conversation history, but no assistant answer is written for failed turns.
+The agent asks Gemini for a validated structured plan that selects graph, semantic, or hybrid retrieval and a supported graph-tool intent. It never executes model-generated Cypher. Graph-only questions use read-only graph tools; semantic-only questions do not require Neo4j; hybrid graph/vector searches run in parallel before deterministic fusion. Graph results are expanded only when the selected route uses the graph.
 
-For a successful request, retrieval order is Cypher generation, Neo4j traversal, ChromaDB search (five papers), then answer synthesis. If Gemini's graph query returns zero rows or is rejected, the agent retries Neo4j with parameterized keyword matching over paper titles, methods, and categories. Every generated finding must cite one or more source IDs returned by one of the databases; invented IDs, malformed structured output, and empty evidence are rejected. The saved assistant message includes each Cypher attempt, its result count, error/fallback terms, up to 20 graph rows, plus vector-source titles, IDs, dates, and excerpts. The frontend exposes this trace in the “Retrieval evidence” panel, and the CLI prints graph/vector match counts. Gemini service outages return a retryable HTTP `503` with counts for retrieval completed so far.
+After reranking, an evidence grader checks whether the retrieved papers address the question. Weak evidence may trigger one meaningfully different query; repeated queries and additional retries are stopped. If no citable evidence remains, the request returns HTTP `422`. If evidence is partial, synthesis must describe the missing facets. Every generated claim must cite retrieved paper IDs. Optional claim verification is disabled by default; set `PAPERTRAIL_VERIFY_CLAIMS=true` to enable it. When enabled and cited abstracts are available, a structured verifier removes unsupported or uncertain claims; if none can be verified, the saved answer is an explicit abstention. If one retriever fails during hybrid search, the agent continues with the other and records the failure; if the only selected backend is unavailable, the API returns HTTP `503`.
+
+The saved retrieval trace includes the selected route and reason, bounded per-attempt queries, retrieved IDs and scores, evidence grades, tool errors, citation IDs, claim-verification outcomes, and model/token usage when reported by Gemini. Routine backend logs record request IDs, node durations, and result counts without logging full prompts or abstracts. The frontend exposes this trace in the “Retrieval evidence” panel. Gemini service outages return a retryable HTTP `503` with retrieval counts when available.
 
 The CLI can be run from the same `backend/` working directory:
 
@@ -114,8 +118,18 @@ From `backend/`, with the project environment active:
 python -m pytest tests -q
 ```
 
-These tests validate API persistence, graph-before-vector-before-synthesis order, citation validation, and unavailable-graph behavior without calling Gemini or connecting to Neo4j/ChromaDB.
+These tests validate API persistence, route selection and tool boundaries, bounded retry decisions, citation validation, and unavailable-service behavior without calling Gemini or connecting to Neo4j/ChromaDB.
+
+## Retrieval Evaluation
+
+The labeled benchmark is in `evals/questions.json`; it covers graph, semantic, mixed, and unanswerable questions. Run the live evaluation explicitly from `backend/`:
+
+```bash
+python -m evals.run_eval --live --output evals/results/baseline.json
+```
+
+`--live` is required because the run calls Gemini and the configured local databases. The report includes retrieval recall@5, MRR@5, citation-ID validity, unanswerable abstention, latency percentiles, model-call/token counts when available, per-question errors, and a hash of the raw-paper corpus. Claim entailment is reported as a separate manual-review metric and is not inferred from citation-ID validity. Review benchmark labels and facets before using scores as a release gate.
 
 ## Deployment Note
 
-Generated Cypher is executed in a Neo4j read transaction, and its prompt is restricted to read queries. Still use a least-privilege Neo4j account before exposing this service to untrusted users or a public network. Citation validation confirms IDs came from retrieved data, not that each passage semantically entails its associated claim; verify important findings against the displayed excerpts and original papers.
+Graph tools use fixed parameterized queries executed in Neo4j read transactions, with bounded result limits. Use a least-privilege Neo4j account before exposing this service to untrusted users or a public network. Claim verification is model-assisted and can be uncertain or wrong; verify important findings against the displayed excerpts and original papers.

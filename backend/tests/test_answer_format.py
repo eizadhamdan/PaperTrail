@@ -150,7 +150,11 @@ def test_synthesis_returns_the_formatted_answer() -> None:
     result = agent._node_synthesis(_synthesis_state())["result"]
 
     assert result.answer.startswith("Overview. [1]\n\n- Detail. [2]\n\n**Sources**")
-    assert result.retrieval == _synthesis_state()["retrieval"]
+    assert {
+        key: result.retrieval[key] for key in _synthesis_state()["retrieval"]
+    } == _synthesis_state()["retrieval"]
+    assert result.retrieval["citation_ids"] == [COLBERT_ID, RAG_ID]
+    assert result.retrieval["llm_usage"][0]["node"] == "synthesis"
 
 
 def test_synthesis_still_rejects_citations_outside_the_evidence() -> None:

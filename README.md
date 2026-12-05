@@ -2,7 +2,7 @@
 
 > A research assistant that combines knowledge-graph traversal and semantic paper search to answer questions about academic literature.
 
-PaperTrail connects structured paper relationships (authors, categories, and methods) with unstructured abstract text. The Python backend uses **LangGraph** for multi-stage workflow orchestration, **Neo4j** for graph queries, **ChromaDB** for semantic retrieval, **BAAI/bge-reranker-base** for neural reranking, and **Google Gemini** for query translation and grounded answer synthesis. A separate **React** frontend communicates with the backend over HTTP.
+PaperTrail connects structured paper relationships (authors, categories, and methods) with unstructured abstract text. The Python backend uses **LangGraph** for bounded workflow orchestration, **Neo4j** for graph queries, **ChromaDB** for semantic retrieval, **BAAI/bge-reranker-base** for neural reranking, and **Google Gemini** for structured planning, evidence grading, grounded synthesis, and optional claim verification. A separate **React** frontend communicates with the backend over HTTP.
 
 ---
 
@@ -31,32 +31,34 @@ PaperTrail connects structured paper relationships (authors, categories, and met
 |                                [ User Input Query ]                               |
 |                                          |                                        |
 |                                          v                                        |
-|                                [ Query Understanding ]                            |
-|                            (Gemini Cypher Plan & Search)                          |
+|                                [ Structured Planner ]                            |
+|                        (Typed route and graph-tool intent)                       |
 |                                          |                                        |
 |                        +-----------------+-----------------+                      |
 |                        |                                   |                      |
 |                        v                                   v                      |
 |               [ Graph Retrieval ]                 [ Semantic Retrieval ]          |
-|             (Neo4j Cypher & Fallback)             (ChromaDB Dense Search)         |
+|           (Fixed read-only tools)                 (ChromaDB Dense Search)         |
 |                        |                                   |                      |
-|                        +-----------------+-----------------+                      |
+|                        +------- Hybrid runs in parallel -------+                 |
 |                                          |                                        |
 |                                          v                                        |
 |                                 [ Candidate Fusion ]                              |
 |                            (Reciprocal Rank Fusion - RRF)                         |
 |                                          |                                        |
 |                                          v                                        |
-|                                 [ Graph Expansion ]                               |
-|                           (1-Hop Subgraph Neighborhoods)                          |
+|                      [ Conditional Graph Expansion ]                             |
 |                                          |                                        |
 |                                          v                                        |
 |                                [ Cross-Encoder Reranker ]                         |
 |                           (BAAI/bge-reranker-base Scoring)                        |
 |                                          |                                        |
 |                                          v                                        |
-|                                 [ Answer Synthesis ]                              |
-|                             (Grounded Gemini Generation)                          |
+|                                [ Evidence Grader ]                                |
+|                    (One bounded query rewrite when helpful)                      |
+|                           | sufficient / retry cap                                |
+|                           v                                                       |
+|             [ Synthesis ] ---> [ Optional Claim Verification ]                   |
 +-----------------------------------------------------------------------------------+
 ```
 
@@ -67,7 +69,7 @@ PaperTrail connects structured paper relationships (authors, categories, and met
 | Layer | Technology | Execution Environment |
 | --- | --- | --- |
 | **Workflow Orchestration** | LangGraph (`StateGraph`) | Local Python process |
-| **LLM Reasoning & Synthesis** | Google Gemini API (`google-genai`) | Cloud API |
+| **LLM Planning & Optional Verification** | Google Gemini API (`google-genai`) | Cloud API |
 | **Data Collection** | OpenAlex-based collection script and JSON paper artifacts | Colab-oriented pipeline / local files |
 | **Embeddings** | `BAAI/bge-small-en-v1.5` | Google Colab (T4 GPU) / Local |
 | **Neural Reranking** | `BAAI/bge-reranker-base` (Cross-Encoder) | Local Python process / GPU |
@@ -82,7 +84,7 @@ PaperTrail connects structured paper relationships (authors, categories, and met
 
 ### GraphRAG & LangGraph Orchestration
 
-Retrieval-Augmented Generation (RAG) grounds language models in structured facts and textual evidence. PaperTrail orchestrates a multi-step GraphRAG pipeline built with **LangGraph (`StateGraph`)**, which structures state transitions between query processing, dual-channel retrieval, candidate fusion, graph expansion, cross-encoder reranking, and citation synthesis.
+Retrieval-Augmented Generation (RAG) grounds language models in structured facts and textual evidence. PaperTrail uses **LangGraph (`StateGraph`)** to route a question to graph, semantic, or hybrid retrieval. Hybrid retrieval runs independent tools concurrently; the workflow then fuses and reranks candidates, grades evidence, and permits at most one focused retry. The workflow caps Gemini usage at six logical model calls per query (including optional verification) and allows up to three transient attempts per call. It has explicit termination paths for weak or absent evidence rather than looping indefinitely.
 
 ### Knowledge Graph
 
@@ -91,7 +93,7 @@ A knowledge graph represents entities as **nodes** and their connections as **re
 ### Candidate Fusion & Graph Expansion
 
 * **Reciprocal Rank Fusion (RRF):** Merges independent candidate rank lists from Neo4j (structural traversal) and ChromaDB (semantic vector search) into a unified score list without requiring normalized similarity scales.
-* **1-Hop Neighborhood Graph Expansion:** Takes the fused top-ranked candidate paper IDs and expands their subgraphs in Neo4j to retrieve complete metadata (all co-authors, connected categories, and extracted concepts).
+* **1-Hop Neighborhood Graph Expansion:** When graph retrieval is selected, expands fused candidate paper IDs in Neo4j to retrieve metadata (co-authors, categories, and extracted concepts). Semantic-only requests skip graph access.
 
 ### Cross-Encoder Neural Reranking
 
@@ -99,7 +101,7 @@ Candidate payloads containing paper titles, concepts, and abstract text are scor
 
 ### Grounded Answer Synthesis
 
-The top reranked evidence payloads are formatted into a strict context prompt for Gemini. Every output statement must cite one or more exact paper IDs present in the allowed evidence. Responses with unsupported citations or hallucinated IDs are automatically flagged and rejected.
+The top reranked evidence payloads are formatted into a strict context prompt for Gemini. Every output statement must cite one or more exact paper IDs present in the allowed evidence. Citation IDs are always validated. Optional claim verification is disabled by default; set `PAPERTRAIL_VERIFY_CLAIMS=true` to classify claims as supported, unsupported, or uncertain against cited abstracts. Unsupported and uncertain claims are excluded; if no claims can be verified, PaperTrail returns an explicit abstention. This model-assisted check is not a substitute for reviewing the cited papers.
 
 ---
 
@@ -107,7 +109,7 @@ The top reranked evidence payloads are formatted into a strict context prompt fo
 
 The pipeline starts with paper metadata and abstracts, enriches each paper with author/category/method relationships, and produces dense embeddings of abstract text. Graph triples are imported into Neo4j; precomputed embeddings are imported into the persistent ChromaDB collection named `arxiv_papers`. The existing `data/README.md` documents the artifact fields and formats. The paper-collection script is Colab-oriented, while local extraction and database import utilities live in `backend/src/PaperTrail/`.
 
-The repository may not contain every generated artifact: embedding Parquet files and the persistent Chroma index are local/generated data and should be provisioned for the environment. Neo4j must also be running and hydrated before research queries can return useful results.
+The repository may not contain every generated artifact: embedding Parquet files and the persistent Chroma index are local/generated data and should be provisioned for the environment. Neo4j must be running and hydrated for graph or hybrid retrieval; semantic-only requests use ChromaDB without requiring Neo4j.
 
 ---
 
@@ -148,21 +150,13 @@ The landing page offers example queries, a query box, and access to previous con
 
 **LangGraph Execution Pipeline:**
 
-1. **Query Understanding:** Gemini analyzes user intent and outputs a schema-conforming read-only Cypher query.
-2. **Parallel Retrieval:**
-   - **Graph Retrieval:** Executes the Cypher query in Neo4j to retrieve co-author nodes and category relationships (with keyword fallback support).
-   - **Semantic Retrieval:** Queries ChromaDB for the top semantically relevant paper abstracts.
-3. **Candidate Fusion:** Merges paper candidate lists from both stores using Reciprocal Rank Fusion (RRF).
-4. **Graph Expansion:** Performs 1-hop Neo4j neighborhood queries for fused paper IDs to pull full author lists, concepts, and categories.
-5. **Cross-Encoder Reranking:** Computes neural relevance scores for fused paper payloads against the original prompt using `BAAI/bge-reranker-base` and filters the top results.
-6. **Answer Synthesis:** Gemini receives only the top reranked evidence payloads and synthesizes a structured, citation-grounded answer.
+1. **Structured Planning:** Gemini selects graph, semantic, or hybrid retrieval and a typed graph-tool intent. The model does not generate executable Cypher.
+2. **Conditional Retrieval:** The workflow calls only the selected retrieval tools; graph and semantic calls run concurrently for hybrid questions.
+3. **Fusion and Enrichment:** RRF combines available candidate lists. Graph metadata is expanded only for graph/hybrid routes.
+4. **Reranking and Grading:** A cross-encoder ranks evidence, then Gemini checks whether it addresses the question and identifies missing facets.
+5. **Bounded Retry:** If a distinct, focused rewrite can help, retrieval runs once more; repeated queries and further attempts stop.
+6. **Grounded Answer:** Gemini synthesizes claims with retrieved source IDs. IDs are always checked; claims can optionally be verified against cited abstracts.
 
-```text
-MATCH (p:Paper)-[:IN_CATEGORY]->(:Category {name: 'Graph Neural Networks'})
-MATCH (a:Author)-[:AUTHORED]->(p)
-RETURN DISTINCT a.name AS author, p.id AS paper_id, p.title AS title
-ORDER BY author
-LIMIT 25
-```
+The retrieval panel shows the selected route, attempt history, evidence grades, source records, and verification outcomes.
 
 ---
