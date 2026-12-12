@@ -1,13 +1,15 @@
 import { useEffect, useRef } from "react";
 import { Atom } from "lucide-react";
 import type { Message } from "../../hooks/types";
+import type { AgentProgressEvent } from "../../lib/api";
 import { Banner } from "../ui/Banner";
+import { AgentProgress } from "./AgentProgress";
 import { MessageBubble } from "./MessageBubble";
-import { TypingIndicator } from "./TypingIndicator";
 
 type MessageListProps = {
   messages: Message[];
   isSending: boolean;
+  progress: AgentProgressEvent[];
   isLoadingConversation: boolean;
   error: string | null;
   retryAvailable: boolean;
@@ -18,6 +20,7 @@ type MessageListProps = {
 export function MessageList({
   messages,
   isSending,
+  progress,
   isLoadingConversation,
   error,
   retryAvailable,
@@ -74,7 +77,7 @@ export function MessageList({
           <div className="assistant-avatar">
             <Atom size={17} />
           </div>
-          <TypingIndicator />
+          <AgentProgress progress={progress} />
         </article>
       )}
       {error && (

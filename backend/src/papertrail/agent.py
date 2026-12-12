@@ -6,9 +6,10 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Annotated, Any, Callable, Literal, TypedDict
+from typing import Annotated, Any, Callable, Iterator, Literal, TypedDict
 
 from google import genai
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 from sentence_transformers import CrossEncoder
@@ -157,6 +158,8 @@ class PaperTrailState(TypedDict, total=False):
 # =====================================================================
 
 STOP_WORDS = {
+    "all",
+    "any",
     "about",
     "after",
     "also",
@@ -164,23 +167,45 @@ STOP_WORDS = {
     "approach",
     "approaches",
     "are",
+    "can",
+    "could",
     "current",
     "describe",
     "does",
+    "each",
     "find",
+    "for",
     "from",
     "have",
+    "how",
     "into",
+    "more",
+    "most",
+    "not",
+    "our",
     "paper",
     "papers",
+    "recent",
+    "research",
+    "should",
+    "some",
     "that",
     "the",
     "their",
     "this",
     "through",
+    "use",
+    "using",
     "what",
+    "when",
+    "where",
     "which",
+    "who",
+    "why",
+    "would",
     "with",
+    "you",
+    "your",
 }
 
 
@@ -191,6 +216,12 @@ SYNTHESIS_MAX_CLAIMS = 7
 MAX_MODEL_CALLS_PER_QUERY = 6
 
 OPENALEX_WORK_ID = re.compile(r"^W\d+$")
+GRAPH_ROUTING_CUE = re.compile(
+    r"\b(?:paper|papers|study|studies|research|author|authors|researcher|"
+    r"researchers|coauthors?|collaborat\w*|publication|published|citation|"
+    r"citations|category|categories|concept|concepts|method|methods)\b",
+    re.IGNORECASE,
+)
 
 
 def _fallback_terms(user_query: str) -> list[str]:
@@ -368,6 +399,16 @@ class PaperTrailAgent:
         def invoke(state: PaperTrailState) -> dict[str, Any]:
             started = time.perf_counter()
             request_id = state.get("request_id", "")
+            attempt = state.get("retry_count", 0) + 1
+            try:
+                stream_writer = get_stream_writer()
+            except RuntimeError as error:
+                if str(error) != "Called get_config outside of a runnable context":
+                    raise
+                stream_writer = lambda _event: None
+            stream_writer(
+                {"type": "node_start", "node": name, "attempt": attempt}
+            )
             try:
                 update = node(state)
             except Exception:
@@ -376,25 +417,57 @@ class PaperTrailAgent:
                     extra={"agent_request_id": request_id, "agent_node": name},
                 )
                 raise
+            duration_ms = round((time.perf_counter() - started) * 1000)
+            grade = update.get("current_grade", state.get("current_grade"))
+            if isinstance(grade, EvidenceGrade):
+                sufficient = grade.sufficient
+                rewritten_query = grade.rewritten_query
+            elif isinstance(grade, dict):
+                sufficient = grade.get("sufficient")
+                rewritten_query = grade.get("rewritten_query")
+            else:
+                sufficient = None
+                rewritten_query = None
             result_count = max(
                 (
-                    len(update[key])
-                    for key in ("graph_raw_results", "vector_raw_results", "reranked_evidence")
-                    if isinstance(update.get(key), list)
+                    len(update.get(key, state.get(key, [])))
+                    for key in (
+                        "graph_raw_results",
+                        "vector_raw_results",
+                        "reranked_evidence",
+                    )
+                    if isinstance(update.get(key, state.get(key, [])), list)
                 ),
                 default=0,
+            )
+            detail: dict[str, Any] = {
+                "route": update.get("route", state.get("route")),
+                "candidate_count": result_count,
+            }
+            if sufficient is not None:
+                detail["sufficient"] = sufficient
+            if rewritten_query:
+                detail["rewritten_query"] = rewritten_query[:300]
+            stream_writer(
+                {
+                    "type": "node_end",
+                    "node": name,
+                    "attempt": attempt,
+                    "duration_ms": duration_ms,
+                    "detail": detail,
+                }
             )
             logger.info(
                 "Agent node completed",
                 extra={
                     "agent_request_id": request_id,
                     "agent_node": name,
-                    "agent_duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                    "agent_duration_ms": duration_ms,
                     "agent_result_count": result_count,
                     "agent_input_fields": sorted(state.keys()),
                     "agent_output_fields": sorted(update.keys()),
                     "agent_route": update.get("route", state.get("route")),
-                    "agent_attempt": state.get("retry_count", 0) + 1,
+                    "agent_attempt": attempt,
                 },
             )
             return update
@@ -474,9 +547,10 @@ class PaperTrailAgent:
         Use graph for author/paper relationships and graph metadata; semantic for
         abstract meaning; hybrid when both structural and abstract evidence matter.
         Graph tools are fixed read-only tools. Do not generate Cypher.
-        Supported graph intents: search (terms across title/authors/concepts/categories),
+        Supported graph intents: search (short terms across title/authors/concepts/categories),
         author_papers (exact author-name search), paper_details (exact paper ID).
-        Use concise search terms and leave irrelevant graph fields empty.
+        For search, prefer short individual keywords over long phrases. Leave
+        irrelevant graph fields empty.
 
         QUESTION: {query}
         """
@@ -512,15 +586,30 @@ class PaperTrailAgent:
             for term in plan.graph_terms
             if term.strip()
         ][:10]
-        route = "hybrid" if plan.ambiguous else plan.mode
-        route_reason = (
-            f"Ambiguous request; using hybrid retrieval. {plan.reason}"
-            if plan.ambiguous
-            else plan.reason
+        graph_requested = (
+            plan.graph_intent != "search" or bool(GRAPH_ROUTING_CUE.search(query))
         )
+        route = (
+            "hybrid"
+            if plan.ambiguous or (plan.mode == "semantic" and graph_requested)
+            else plan.mode
+        )
+        if plan.ambiguous:
+            route_reason = f"Ambiguous request; using hybrid retrieval. {plan.reason}"
+        elif route != plan.mode:
+            route_reason = (
+                "The question asks about paper metadata or relationships; "
+                f"using hybrid retrieval. {plan.reason}"
+            )
+        else:
+            route_reason = plan.reason
         if route in {"graph", "hybrid"}:
-            if plan.graph_intent == "search" and not graph_terms:
-                graph_terms = _fallback_terms(query)
+            if plan.graph_intent == "search":
+                graph_terms = list(
+                    dict.fromkeys(
+                        [*graph_terms[:5], *_fallback_terms(query)]
+                    )
+                )[:10]
                 if not graph_terms:
                     raise GroundingValidationError(
                         "The graph retrieval plan did not include searchable terms."
@@ -1177,6 +1266,43 @@ class PaperTrailAgent:
         max_retries: int = 1,
     ) -> AgentResult:
         """Run the bounded retrieval workflow; at most one retry is supported."""
+        final_state = self.app.invoke(
+            self._initial_state(
+                user_query, conversation_history, model_name, max_retries
+            )
+        )
+        return final_state["result"]
+
+    def stream_with_evidence(
+        self,
+        user_query: str,
+        conversation_history: list[dict[str, str]] | None = None,
+        model_name: str | None = None,
+        max_retries: int = 1,
+    ) -> Iterator[Any]:
+        """Stream safe workflow progress, then return the grounded result."""
+        final_state = None
+        for mode, chunk in self.app.stream(
+            self._initial_state(
+                user_query, conversation_history, model_name, max_retries
+            ),
+            stream_mode=["custom", "values"],
+        ):
+            if mode == "custom":
+                yield chunk
+            elif mode == "values":
+                final_state = chunk
+        if final_state is None or "result" not in final_state:
+            raise RuntimeError("The agent stream completed without a result.")
+        yield ("result", final_state["result"])
+
+    @staticmethod
+    def _initial_state(
+        user_query: str,
+        conversation_history: list[dict[str, str]] | None,
+        model_name: str | None,
+        max_retries: int,
+    ) -> PaperTrailState:
         normalized_query = user_query.strip()
         if not normalized_query or len(normalized_query) > 4_000:
             raise ValueError("user_query must contain 1 to 4,000 characters.")
@@ -1195,8 +1321,7 @@ class PaperTrailAgent:
             "attempt_history": [],
             "llm_usage": [],
         }
-        final_state = self.app.invoke(initial_state)
-        return final_state["result"]
+        return initial_state
 
     def run(
         self,

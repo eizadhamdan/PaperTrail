@@ -122,6 +122,32 @@ def test_router_invokes_only_selected_retrievers(mode, expected_events) -> None:
     assert result["result"].answer == "answer"
 
 
+def test_stream_with_evidence_emits_progress_and_result() -> None:
+    agent = _agent_with_route("semantic", [])
+
+    streamed = list(
+        agent.stream_with_evidence(
+            "graph retrieval", model_name="test-model"
+        )
+    )
+
+    assert streamed[-1][0] == "result"
+    assert streamed[-1][1].answer == "answer"
+    progress = streamed[:-1]
+    assert progress[0] == {
+        "type": "node_start",
+        "node": "query_understanding",
+        "attempt": 1,
+    }
+    assert all(event["type"] in {"node_start", "node_end"} for event in progress)
+    assert any(
+        event["node"] == "evidence_grader"
+        and event["type"] == "node_end"
+        and event["detail"]["sufficient"] is True
+        for event in progress
+    )
+
+
 def test_semantic_route_does_not_probe_neo4j(monkeypatch) -> None:
     monkeypatch.setattr(
         agent_module,
@@ -155,6 +181,67 @@ def test_semantic_route_does_not_probe_neo4j(monkeypatch) -> None:
     assert result["route"] == "semantic"
     assert result["semantic_query"] == "retrieval augmented generation"
     assert result["graph_terms"] == []
+
+
+def test_graph_route_adds_query_keywords_to_planner_terms(monkeypatch) -> None:
+    plan = QueryPlan(
+        mode="graph",
+        reason="The question is about related research.",
+        semantic_query="graph neural network research",
+        graph_terms=["graph neural networks"],
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: SimpleNamespace(text=plan.model_dump_json()),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+
+    result = agent._node_query_understanding(
+        {
+            "user_query": "What recent papers explain graph neural networks for trials?",
+            "active_query": "What recent papers explain graph neural networks for trials?",
+            "model_name": "test-model",
+            "request_id": "test",
+            "llm_usage": [],
+        }
+    )
+
+    assert result["route"] == "graph"
+    assert "graph neural networks" in result["graph_terms"]
+    assert {"graph", "neural", "networks", "trials"} <= set(result["graph_terms"])
+
+
+def test_paper_metadata_question_uses_hybrid_even_if_planner_selects_semantic(
+    monkeypatch,
+) -> None:
+    plan = QueryPlan(
+        mode="semantic",
+        reason="The planner classified this as abstract content.",
+        semantic_query="graph neural network papers",
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: SimpleNamespace(text=plan.model_dump_json()),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+
+    result = agent._node_query_understanding(
+        {
+            "user_query": "What methods are used in recent papers about graph neural networks?",
+            "active_query": "What methods are used in recent papers about graph neural networks?",
+            "model_name": "test-model",
+            "request_id": "test",
+            "llm_usage": [],
+        }
+    )
+
+    assert result["route"] == "hybrid"
+    assert "using hybrid retrieval" in result["route_reason"]
+    assert "graph" in result["graph_terms"]
 
 
 def test_ambiguous_plan_explicitly_falls_back_to_hybrid(monkeypatch) -> None:

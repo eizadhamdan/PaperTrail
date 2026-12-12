@@ -1,19 +1,23 @@
 import { useEffect, useRef, type FormEvent, type KeyboardEvent } from "react";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, Square } from "lucide-react";
 
 type ComposerProps = {
   value: string;
   disabled: boolean;
+  isSending: boolean;
   onChange: (value: string) => void;
   onSubmit: () => void;
+  onStopGenerating: () => void;
   onTextareaReady: (textarea: HTMLTextAreaElement | null) => void;
 };
 
 export function Composer({
   value,
   disabled,
+  isSending,
   onChange,
   onSubmit,
+  onStopGenerating,
   onTextareaReady,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -69,14 +73,26 @@ export function Composer({
           <span className="text-[13px] text-[#68766b]">
             {value.length > 0 ? `${value.length}/4000` : ""}
           </span>
-          <button
-            className="grid h-8 w-8 place-items-center rounded-lg border-0 bg-[#065f46] text-white! transition-colors enabled:hover:bg-[#064e3b] enabled:hover:-translate-y-px disabled:cursor-not-allowed disabled:bg-[#d9dfd7] disabled:text-[#9ea79d]!"
-            type="submit"
-            disabled={!value.trim() || disabled}
-            aria-label="Send message"
-          >
-            <ArrowUp size={18} />
-          </button>
+          {isSending ? (
+            <button
+              className="grid h-8 w-8 place-items-center rounded-lg border-0 bg-[#9f4638] text-white! transition-colors hover:bg-[#853a30] hover:-translate-y-px"
+              type="button"
+              onClick={onStopGenerating}
+              aria-label="Stop generating"
+              title="Stop receiving updates; the query may continue on the server"
+            >
+              <Square size={14} fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              className="grid h-8 w-8 place-items-center rounded-lg border-0 bg-[#065f46] text-white! transition-colors enabled:hover:bg-[#064e3b] enabled:hover:-translate-y-px disabled:cursor-not-allowed disabled:bg-[#d9dfd7] disabled:text-[#9ea79d]!"
+              type="submit"
+              disabled={!value.trim() || disabled}
+              aria-label="Send message"
+            >
+              <ArrowUp size={18} />
+            </button>
+          )}
         </div>
       </div>
     </form>

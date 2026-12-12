@@ -37,7 +37,7 @@ The frontend uses:
 - `GET /api/models` to populate the model selector from the backend Gemini model catalog. The chosen model is saved in browser local storage and sent with each chat request.
 - `GET /api/conversations` and `GET /api/conversations/{id}` to list and load stored chats.
 - `POST /api/conversations` and `DELETE /api/conversations/{id}` to create and remove chats.
-- `POST /api/chat` with `{ message, conversation_id }` to send a question; history is loaded by the backend from SQLite.
+- `POST /api/chat/stream` with `{ message, conversation_id }` to stream safe workflow progress and the completed answer; history is loaded by the backend from SQLite. `POST /api/chat` remains available as a non-streaming fallback.
 
 The health indicator distinguishes an unavailable backend from an unavailable knowledge graph. If Neo4j cannot be reached, the UI displays a warning and chat requests return an explicit error instead of generating an answer from vector results alone. Health checks do not verify Gemini credentials or ChromaDB readiness.
 
@@ -47,12 +47,12 @@ Each saved assistant response includes an expandable **Retrieval evidence** sect
 
 - Conversation list with create/delete controls
 - Gemini model selector populated by `backend/src/papertrail/gemini_models.json`
-- Prompt suggestions, multiline composer, and loading/error states
+- Prompt suggestions, multiline composer, live agent checklist, and loading/error states
 - Responsive layout for desktop and mobile
 - Recent turns loaded from backend SQLite for contextual follow-up questions
 - Conversation history persisted in the backend's local SQLite database
 
-All browser clients connected to one backend share its conversation database; the current application does not include user accounts or per-user isolation. The current client waits for a complete answer; it does not use streaming responses.
+All browser clients connected to one backend share its conversation database; the current application does not include user accounts or per-user isolation. Answer text is displayed only after its claims pass grounding checks. Stopping or closing the browser stops stream consumption, but does not cancel the agent or in-flight model calls on the backend.
 
 ## Build
 

@@ -1,3 +1,5 @@
+import { parseSseChunk } from "./sse";
+
 export type ChatTurn = {
   role: "user" | "assistant";
   content: string;
@@ -95,6 +97,24 @@ export type ChatResponse = {
   user_message: StoredMessage;
   assistant_message: StoredMessage;
 };
+
+export type AgentProgressEvent = {
+  type: "node_start" | "node_end";
+  node: string;
+  attempt: number;
+  duration_ms?: number;
+  detail?: {
+    route?: string | null;
+    candidate_count?: number;
+    sufficient?: boolean;
+    rewritten_query?: string;
+  };
+};
+
+export type ChatStreamEvent =
+  | { event: "progress"; data: AgentProgressEvent }
+  | { event: "result"; data: ChatResponse }
+  | { event: "error"; data: { status: number; detail: string } };
 
 export type ApiHealth = {
   apiAvailable: boolean;
@@ -209,4 +229,103 @@ export async function sendChatMessage(
   }
 
   return (await response.json()) as ChatResponse;
+}
+
+export async function streamChatMessage(
+  question: string,
+  conversationId: string,
+  modelId: string,
+  retry: boolean,
+  onEvent: (event: ChatStreamEvent) => void,
+  signal: AbortSignal,
+): Promise<ChatResponse> {
+  const response = await fetch(`${apiBase}/api/chat/stream`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify({
+      message: question,
+      conversation_id: conversationId,
+      model_id: modelId || undefined,
+      retry,
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as {
+      detail?: string;
+    } | null;
+    throw new ApiRequestError(
+      payload?.detail ?? "Could not reach the PaperTrail API.",
+      response.status,
+    );
+  }
+  if (!response.body) {
+    throw new ApiRequestError(
+      "The PaperTrail API returned an empty stream.",
+      502,
+    );
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result: ChatResponse | undefined;
+
+  function dispatch(events: { event: string; data: string }[]) {
+    for (const parsed of events) {
+      let data: unknown;
+      try {
+        data = JSON.parse(parsed.data);
+      } catch {
+        throw new ApiRequestError(
+          "The PaperTrail API returned invalid stream data.",
+          502,
+        );
+      }
+
+      if (parsed.event === "progress") {
+        onEvent({
+          event: "progress",
+          data: data as AgentProgressEvent,
+        });
+      } else if (parsed.event === "result") {
+        result = data as ChatResponse;
+        onEvent({ event: "result", data: result });
+      } else if (parsed.event === "error") {
+        const error = data as { status?: number; detail?: string };
+        throw new ApiRequestError(
+          error.detail ?? "The research query could not be completed.",
+          error.status ?? 500,
+        );
+      }
+    }
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parsed = parseSseChunk(buffer);
+      buffer = parsed.rest;
+      dispatch(parsed.events);
+    }
+    buffer += decoder.decode();
+    const parsed = parseSseChunk(`${buffer}\n\n`);
+    dispatch(parsed.events);
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (!result) {
+    throw new ApiRequestError(
+      "The PaperTrail stream ended without a result.",
+      502,
+    );
+  }
+  return result;
 }

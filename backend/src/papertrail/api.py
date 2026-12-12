@@ -1,6 +1,8 @@
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Literal
 
@@ -8,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import StreamingResponse
 
 from .agent import (
     AgentBudgetExceededError,
@@ -130,6 +133,14 @@ class GeminiModelCatalog(BaseModel):
     models: list[GeminiModel]
 
 
+@dataclass
+class PreparedChat:
+    conversation: dict[str, Any]
+    user_message: dict[str, Any]
+    history: list[dict[str, str]]
+    cached_response: ChatResponse | None = None
+
+
 @lru_cache(maxsize=1)
 def get_agent() -> PaperTrailAgent:
     return PaperTrailAgent()
@@ -206,7 +217,7 @@ def delete_conversation(conversation_id: str) -> None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
 
 
-def _run_chat(request: ChatRequest, model_id: str) -> ChatResponse:
+def _prepare_chat(request: ChatRequest) -> PreparedChat:
     if request.retry:
         stored = chat_store.retry_user_message(
             request.conversation_id, request.message
@@ -217,12 +228,17 @@ def _run_chat(request: ChatRequest, model_id: str) -> ChatResponse:
         if assistant_message is not None:
             if assistant_message["retrieval"] is None:
                 raise chat_store.RetryMessageNotFoundError(request.conversation_id)
-            return ChatResponse(
+            return PreparedChat(
                 conversation=conversation,
-                answer=assistant_message["content"],
-                retrieval=assistant_message["retrieval"],
                 user_message=user_message,
-                assistant_message=assistant_message,
+                history=history,
+                cached_response=ChatResponse(
+                    conversation=conversation,
+                    answer=assistant_message["content"],
+                    retrieval=assistant_message["retrieval"],
+                    user_message=user_message,
+                    assistant_message=assistant_message,
+                ),
             )
     else:
         stored = chat_store.add_user_message(
@@ -232,19 +248,34 @@ def _run_chat(request: ChatRequest, model_id: str) -> ChatResponse:
             raise chat_store.ConversationNotFoundError(request.conversation_id)
         conversation, user_message, history = stored
 
-    result: AgentResult = get_agent().run_with_evidence(
-        request.message, history, model_name=model_id
+    return PreparedChat(
+        conversation=conversation,
+        user_message=user_message,
+        history=history,
     )
+
+
+def _finish_chat(prepared: PreparedChat, result: AgentResult) -> ChatResponse:
     assistant_message = chat_store.add_assistant_message(
-        request.conversation_id, result.answer, result.retrieval
+        prepared.conversation["id"], result.answer, result.retrieval
     )
     return ChatResponse(
-        conversation=conversation,
+        conversation=prepared.conversation,
         answer=result.answer,
         retrieval=result.retrieval,
-        user_message=user_message,
+        user_message=prepared.user_message,
         assistant_message=assistant_message,
     )
+
+
+def _run_chat(request: ChatRequest, model_id: str) -> ChatResponse:
+    prepared = _prepare_chat(request)
+    if prepared.cached_response is not None:
+        return prepared.cached_response
+    result: AgentResult = get_agent().run_with_evidence(
+        request.message, prepared.history, model_name=model_id
+    )
+    return _finish_chat(prepared, result)
 
 
 def _format_model_unavailable_detail(error: ModelUnavailableError) -> str:
@@ -285,8 +316,59 @@ def _format_model_unavailable_detail(error: ModelUnavailableError) -> str:
     return detail
 
 
-@app.post("/api/chat", response_model=ChatResponse)
-async def chat(request: ChatRequest) -> ChatResponse:
+def _error_to_http(error: Exception) -> tuple[int, str]:
+    if isinstance(error, HTTPException):
+        return error.status_code, str(error.detail)
+    if isinstance(error, chat_store.ConversationNotFoundError):
+        return 404, "Conversation not found."
+    if isinstance(error, chat_store.RetryMessageNotFoundError):
+        return 409, "The last unanswered message could not be found for retry."
+    if isinstance(error, AgentBudgetExceededError):
+        return (
+            429,
+            "This query exceeded the per-query model-call budget. "
+            "Please simplify the request.",
+        )
+    if isinstance(error, GraphUnavailableError):
+        logger.exception("Knowledge graph query failed; refusing to generate answer")
+        return (
+            503,
+            "The knowledge graph is unavailable or could not be queried. "
+            "No answer was generated. Check that Neo4j is running and reachable.",
+        )
+    if isinstance(error, VectorStoreUnavailableError):
+        logger.exception("Semantic paper index is unavailable")
+        return 503, "The semantic paper index is unavailable. No answer was generated."
+    if isinstance(error, GraphQueryError):
+        logger.warning(
+            "Read-only graph tool query was rejected: %s",
+            error.__cause__ or error,
+        )
+        return 422, "Neo4j rejected a graph-tool query. No answer was generated."
+    if isinstance(error, ModelUnavailableError):
+        logger.warning("Gemini is unavailable: %s", error.__cause__ or error)
+        return 503, _format_model_unavailable_detail(error)
+    if isinstance(error, InsufficientEvidenceError):
+        return (
+            422,
+            "No citable evidence was retrieved, so no answer was generated. "
+            "Try a more specific question or check the indexed data.",
+        )
+    if isinstance(error, GroundingValidationError):
+        logger.exception("Grounded response validation failed")
+        return (
+            502,
+            "The model did not produce a response grounded in retrieved sources. "
+            "No answer was saved. Please try again.",
+        )
+    logger.exception("PaperTrail query failed")
+    return (
+        500,
+        "The research query could not be completed. Check the backend logs.",
+    )
+
+
+def _resolve_model_id(request: ChatRequest) -> str:
     try:
         catalog = load_gemini_model_catalog()
     except (OSError, ValueError) as error:
@@ -298,80 +380,64 @@ async def chat(request: ChatRequest) -> ChatResponse:
     model_id = request.model_id or catalog["default_model"]
     if model_id not in {model["id"] for model in catalog["models"]}:
         raise HTTPException(status_code=422, detail="Unknown Gemini model.")
+    return model_id
 
+
+@app.post("/api/chat", response_model=ChatResponse)
+async def chat(request: ChatRequest) -> ChatResponse:
+    model_id = _resolve_model_id(request)
     try:
         return await run_in_threadpool(_run_chat, request, model_id)
-    except HTTPException:
-        raise
-    except chat_store.ConversationNotFoundError as error:
-        raise HTTPException(
-            status_code=404, detail="Conversation not found."
-        ) from error
-    except chat_store.RetryMessageNotFoundError as error:
-        raise HTTPException(
-            status_code=409,
-            detail="The last unanswered message could not be found for retry.",
-        ) from error
-    except AgentBudgetExceededError as error:
-        raise HTTPException(
-            status_code=429,
-            detail=(
-                "This query exceeded the per-query model-call budget. "
-                "Please simplify the request."
-            ),
-        ) from error
-    except GraphUnavailableError as error:
-        logger.exception("Knowledge graph query failed; refusing to generate answer")
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "The knowledge graph is unavailable or could not be queried. "
-                "No answer was generated. Check that Neo4j is running and reachable."
-            ),
-        ) from error
-    except VectorStoreUnavailableError as error:
-        logger.exception("Semantic paper index is unavailable")
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "The semantic paper index is unavailable. "
-                "No answer was generated."
-            ),
-        ) from error
-    except GraphQueryError as error:
-        logger.warning("Read-only graph tool query was rejected: %s", error.__cause__ or error)
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "Neo4j rejected a graph-tool query. No answer was generated."
-            ),
-        ) from error
-    except ModelUnavailableError as error:
-        logger.warning("Gemini is unavailable: %s", error.__cause__ or error)
-        raise HTTPException(
-            status_code=503,
-            detail=_format_model_unavailable_detail(error),
-        ) from error
-    except InsufficientEvidenceError as error:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "No citable evidence was retrieved, so no answer was generated. "
-                "Try a more specific question or check the indexed data."
-            ),
-        ) from error
-    except GroundingValidationError as error:
-        logger.exception("Grounded response validation failed")
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                "The model did not produce a response grounded in retrieved sources. "
-                "No answer was saved. Please try again."
-            ),
-        ) from error
     except Exception as error:
-        logger.exception("PaperTrail query failed")
-        raise HTTPException(
-            status_code=500,
-            detail="The research query could not be completed. Check the backend logs.",
-        ) from error
+        status, detail = _error_to_http(error)
+        raise HTTPException(status_code=status, detail=detail) from error
+
+
+def _sse_event(event: str, data: Any) -> str:
+    encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    return f"event: {event}\ndata: {encoded}\n\n"
+
+
+def _stream_chat(
+    request: ChatRequest, model_id: str, prepared: PreparedChat
+):
+    try:
+        if prepared.cached_response is not None:
+            yield _sse_event(
+                "result", prepared.cached_response.model_dump(mode="json")
+            )
+            return
+
+        agent = get_agent()
+        for item in agent.stream_with_evidence(
+            request.message, prepared.history, model_name=model_id
+        ):
+            if isinstance(item, tuple) and len(item) == 2 and item[0] == "result":
+                response = _finish_chat(prepared, item[1])
+                yield _sse_event("result", response.model_dump(mode="json"))
+                return
+            else:
+                yield _sse_event("progress", item)
+        raise RuntimeError("The agent stream completed without a result.")
+    except Exception as error:
+        status, detail = _error_to_http(error)
+        yield _sse_event("error", {"status": status, "detail": detail})
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(request: ChatRequest) -> StreamingResponse:
+    model_id = _resolve_model_id(request)
+    try:
+        prepared = await run_in_threadpool(_prepare_chat, request)
+    except Exception as error:
+        status, detail = _error_to_http(error)
+        raise HTTPException(status_code=status, detail=detail) from error
+
+    return StreamingResponse(
+        _stream_chat(request, model_id, prepared),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
