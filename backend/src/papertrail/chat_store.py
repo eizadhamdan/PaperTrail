@@ -19,6 +19,10 @@ class ConversationNotFoundError(Exception):
     pass
 
 
+class RetryMessageNotFoundError(Exception):
+    pass
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
@@ -193,6 +197,79 @@ def add_user_message(
             "updated_at": now,
         }
     return summary, message, history
+
+
+def retry_user_message(
+    conversation_id: str, content: str
+) -> tuple[dict, dict, list[dict], dict | None] | None:
+    with _connect() as connection:
+        conversation = connection.execute(
+            """
+            SELECT id, title, created_at, updated_at
+            FROM conversations
+            WHERE id = ?
+            """,
+            (conversation_id,),
+        ).fetchone()
+        if conversation is None:
+            return None
+
+        rows = connection.execute(
+            """
+            SELECT id, role, content, created_at, retrieval_json
+            FROM messages
+            WHERE conversation_id = ?
+            ORDER BY id DESC
+            LIMIT 14
+            """,
+            (conversation_id,),
+        ).fetchall()
+
+    if not rows:
+        stored = add_user_message(conversation_id, content)
+        if stored is None:
+            return None
+        conversation, user_message, history = stored
+        return conversation, user_message, history, None
+
+    latest = dict(rows[0])
+    completed_assistant = None
+    if latest["role"] == "assistant":
+        previous = dict(rows[1]) if len(rows) >= 2 else None
+        if (
+            previous is not None
+            and previous["role"] == "user"
+            and previous["content"] == content
+        ):
+            completed_assistant = latest
+            latest = previous
+        else:
+            stored = add_user_message(conversation_id, content)
+            if stored is None:
+                return None
+            conversation, user_message, history = stored
+            return conversation, user_message, history, None
+    elif latest["content"] != content:
+        raise RetryMessageNotFoundError(conversation_id)
+
+    def decode_message(row: dict) -> dict:
+        retrieval_json = row.pop("retrieval_json")
+        row["retrieval"] = json.loads(retrieval_json) if retrieval_json else None
+        return row
+
+    user_message = decode_message(latest)
+    if completed_assistant is not None:
+        assistant_message = decode_message(completed_assistant)
+        history = []
+    else:
+        preceding_rows = reversed(rows[1:13])
+        history = [
+            {"role": row["role"], "content": row["content"]}
+            for row in preceding_rows
+        ]
+        assistant_message = None
+
+    return dict(conversation), user_message, history, assistant_message
 
 
 def add_assistant_message(

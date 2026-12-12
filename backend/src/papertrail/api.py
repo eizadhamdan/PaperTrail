@@ -101,6 +101,7 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     conversation_id: str = Field(min_length=1, max_length=64)
     model_id: str | None = Field(default=None, min_length=1, max_length=100)
+    retry: bool = False
 
     @field_validator("message")
     @classmethod
@@ -206,11 +207,31 @@ def delete_conversation(conversation_id: str) -> None:
 
 
 def _run_chat(request: ChatRequest, model_id: str) -> ChatResponse:
-    stored = chat_store.add_user_message(request.conversation_id, request.message)
-    if stored is None:
-        raise chat_store.ConversationNotFoundError(request.conversation_id)
+    if request.retry:
+        stored = chat_store.retry_user_message(
+            request.conversation_id, request.message
+        )
+        if stored is None:
+            raise chat_store.ConversationNotFoundError(request.conversation_id)
+        conversation, user_message, history, assistant_message = stored
+        if assistant_message is not None:
+            if assistant_message["retrieval"] is None:
+                raise chat_store.RetryMessageNotFoundError(request.conversation_id)
+            return ChatResponse(
+                conversation=conversation,
+                answer=assistant_message["content"],
+                retrieval=assistant_message["retrieval"],
+                user_message=user_message,
+                assistant_message=assistant_message,
+            )
+    else:
+        stored = chat_store.add_user_message(
+            request.conversation_id, request.message
+        )
+        if stored is None:
+            raise chat_store.ConversationNotFoundError(request.conversation_id)
+        conversation, user_message, history = stored
 
-    conversation, user_message, history = stored
     result: AgentResult = get_agent().run_with_evidence(
         request.message, history, model_name=model_id
     )
@@ -285,6 +306,11 @@ async def chat(request: ChatRequest) -> ChatResponse:
     except chat_store.ConversationNotFoundError as error:
         raise HTTPException(
             status_code=404, detail="Conversation not found."
+        ) from error
+    except chat_store.RetryMessageNotFoundError as error:
+        raise HTTPException(
+            status_code=409,
+            detail="The last unanswered message could not be found for retry.",
         ) from error
     except AgentBudgetExceededError as error:
         raise HTTPException(
