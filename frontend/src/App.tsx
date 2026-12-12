@@ -17,6 +17,7 @@ function App() {
   const [isMobile, setIsMobile] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wasSendingRef = useRef(false);
+  const noticeTimerRef = useRef<number | null>(null);
   const reportError = useCallback((message: string) => {
     setError(message || null);
   }, []);
@@ -75,6 +76,15 @@ function App() {
     wasSendingRef.current = chat.isSending;
   }, [chat.isSending]);
 
+  useEffect(
+    () => () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     function handleNewConversationShortcut(event: KeyboardEvent) {
       if (
@@ -115,6 +125,13 @@ function App() {
     const deleted = await conversations.deleteConversation(id);
     if (deleted) {
       setNotice("Conversation deleted.");
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+      noticeTimerRef.current = window.setTimeout(() => {
+        setNotice(null);
+        noticeTimerRef.current = null;
+      }, 5000);
     }
     if (deleted && wasActive) {
       chat.clearChat();
@@ -194,7 +211,6 @@ function App() {
               error={error}
               retryAvailable={chat.failedMessage !== null}
               onRetry={retryMessage}
-              onStopGenerating={chat.stopGenerating}
               onDismissError={dismissFailedMessage}
             />
           )}
@@ -255,8 +271,10 @@ function App() {
           <Composer
             value={chat.draft}
             disabled={isBusy}
+            isSending={chat.isSending}
             onChange={chat.setDraft}
             onSubmit={chat.submitDraft}
+            onStopGenerating={chat.stopGenerating}
             onTextareaReady={captureTextarea}
           />
           <div className="disclaimer">

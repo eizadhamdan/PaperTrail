@@ -158,6 +158,8 @@ class PaperTrailState(TypedDict, total=False):
 # =====================================================================
 
 STOP_WORDS = {
+    "all",
+    "any",
     "about",
     "after",
     "also",
@@ -165,23 +167,45 @@ STOP_WORDS = {
     "approach",
     "approaches",
     "are",
+    "can",
+    "could",
     "current",
     "describe",
     "does",
+    "each",
     "find",
+    "for",
     "from",
     "have",
+    "how",
     "into",
+    "more",
+    "most",
+    "not",
+    "our",
     "paper",
     "papers",
+    "recent",
+    "research",
+    "should",
+    "some",
     "that",
     "the",
     "their",
     "this",
     "through",
+    "use",
+    "using",
     "what",
+    "when",
+    "where",
     "which",
+    "who",
+    "why",
+    "would",
     "with",
+    "you",
+    "your",
 }
 
 
@@ -192,6 +216,12 @@ SYNTHESIS_MAX_CLAIMS = 7
 MAX_MODEL_CALLS_PER_QUERY = 6
 
 OPENALEX_WORK_ID = re.compile(r"^W\d+$")
+GRAPH_ROUTING_CUE = re.compile(
+    r"\b(?:paper|papers|study|studies|research|author|authors|researcher|"
+    r"researchers|coauthors?|collaborat\w*|publication|published|citation|"
+    r"citations|category|categories|concept|concepts|method|methods)\b",
+    re.IGNORECASE,
+)
 
 
 def _fallback_terms(user_query: str) -> list[str]:
@@ -517,9 +547,10 @@ class PaperTrailAgent:
         Use graph for author/paper relationships and graph metadata; semantic for
         abstract meaning; hybrid when both structural and abstract evidence matter.
         Graph tools are fixed read-only tools. Do not generate Cypher.
-        Supported graph intents: search (terms across title/authors/concepts/categories),
+        Supported graph intents: search (short terms across title/authors/concepts/categories),
         author_papers (exact author-name search), paper_details (exact paper ID).
-        Use concise search terms and leave irrelevant graph fields empty.
+        For search, prefer short individual keywords over long phrases. Leave
+        irrelevant graph fields empty.
 
         QUESTION: {query}
         """
@@ -555,15 +586,30 @@ class PaperTrailAgent:
             for term in plan.graph_terms
             if term.strip()
         ][:10]
-        route = "hybrid" if plan.ambiguous else plan.mode
-        route_reason = (
-            f"Ambiguous request; using hybrid retrieval. {plan.reason}"
-            if plan.ambiguous
-            else plan.reason
+        graph_requested = (
+            plan.graph_intent != "search" or bool(GRAPH_ROUTING_CUE.search(query))
         )
+        route = (
+            "hybrid"
+            if plan.ambiguous or (plan.mode == "semantic" and graph_requested)
+            else plan.mode
+        )
+        if plan.ambiguous:
+            route_reason = f"Ambiguous request; using hybrid retrieval. {plan.reason}"
+        elif route != plan.mode:
+            route_reason = (
+                "The question asks about paper metadata or relationships; "
+                f"using hybrid retrieval. {plan.reason}"
+            )
+        else:
+            route_reason = plan.reason
         if route in {"graph", "hybrid"}:
-            if plan.graph_intent == "search" and not graph_terms:
-                graph_terms = _fallback_terms(query)
+            if plan.graph_intent == "search":
+                graph_terms = list(
+                    dict.fromkeys(
+                        [*graph_terms[:5], *_fallback_terms(query)]
+                    )
+                )[:10]
                 if not graph_terms:
                     raise GroundingValidationError(
                         "The graph retrieval plan did not include searchable terms."

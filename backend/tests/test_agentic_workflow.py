@@ -183,6 +183,67 @@ def test_semantic_route_does_not_probe_neo4j(monkeypatch) -> None:
     assert result["graph_terms"] == []
 
 
+def test_graph_route_adds_query_keywords_to_planner_terms(monkeypatch) -> None:
+    plan = QueryPlan(
+        mode="graph",
+        reason="The question is about related research.",
+        semantic_query="graph neural network research",
+        graph_terms=["graph neural networks"],
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: SimpleNamespace(text=plan.model_dump_json()),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+
+    result = agent._node_query_understanding(
+        {
+            "user_query": "What recent papers explain graph neural networks for trials?",
+            "active_query": "What recent papers explain graph neural networks for trials?",
+            "model_name": "test-model",
+            "request_id": "test",
+            "llm_usage": [],
+        }
+    )
+
+    assert result["route"] == "graph"
+    assert "graph neural networks" in result["graph_terms"]
+    assert {"graph", "neural", "networks", "trials"} <= set(result["graph_terms"])
+
+
+def test_paper_metadata_question_uses_hybrid_even_if_planner_selects_semantic(
+    monkeypatch,
+) -> None:
+    plan = QueryPlan(
+        mode="semantic",
+        reason="The planner classified this as abstract content.",
+        semantic_query="graph neural network papers",
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: SimpleNamespace(text=plan.model_dump_json()),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+
+    result = agent._node_query_understanding(
+        {
+            "user_query": "What methods are used in recent papers about graph neural networks?",
+            "active_query": "What methods are used in recent papers about graph neural networks?",
+            "model_name": "test-model",
+            "request_id": "test",
+            "llm_usage": [],
+        }
+    )
+
+    assert result["route"] == "hybrid"
+    assert "using hybrid retrieval" in result["route_reason"]
+    assert "graph" in result["graph_terms"]
+
+
 def test_ambiguous_plan_explicitly_falls_back_to_hybrid(monkeypatch) -> None:
     plan = QueryPlan(
         mode="semantic",

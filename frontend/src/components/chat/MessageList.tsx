@@ -14,7 +14,6 @@ type MessageListProps = {
   error: string | null;
   retryAvailable: boolean;
   onRetry: () => void;
-  onStopGenerating: () => void;
   onDismissError: () => void;
 };
 
@@ -26,7 +25,6 @@ export function MessageList({
   error,
   retryAvailable,
   onRetry,
-  onStopGenerating,
   onDismissError,
 }: MessageListProps) {
   const answerStartRef = useRef<HTMLElement | null>(null);
@@ -79,7 +77,7 @@ export function MessageList({
           <div className="assistant-avatar">
             <Atom size={17} />
           </div>
-          <AgentProgress progress={progress} onStop={onStopGenerating} />
+          <AgentProgress progress={progress} />
         </article>
       )}
       {error && (

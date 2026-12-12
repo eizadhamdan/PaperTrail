@@ -4,10 +4,9 @@ import { progressLabels } from "../../lib/progress";
 
 type AgentProgressProps = {
   progress: AgentProgressEvent[];
-  onStop: () => void;
 };
 
-export function AgentProgress({ progress, onStop }: AgentProgressProps) {
+export function AgentProgress({ progress }: AgentProgressProps) {
   const starts = progress.filter((event) => event.type === "node_start");
   const steps = starts.map((start) => ({
     start,
@@ -88,14 +87,6 @@ export function AgentProgress({ progress, onStop }: AgentProgressProps) {
           </li>
         )}
       </ol>
-      <button
-        className="agent-progress-stop"
-        type="button"
-        onClick={onStop}
-        title="Stop waiting for this response. The agent may continue on the server."
-      >
-        Stop
-      </button>
     </div>
   );
 }
