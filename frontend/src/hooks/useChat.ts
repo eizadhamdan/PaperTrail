@@ -38,11 +38,16 @@ export function useChat({
   const [failedMessage, setFailedMessage] = useState<FailedMessage | null>(
     null,
   );
-  const pendingId = useRef<string | null>(null);
+  const pendingId = useRef<string | number | null>(null);
 
   function clearChat() {
     setMessages([]);
     setDraft("");
+    setFailedMessage(null);
+    pendingId.current = null;
+  }
+
+  function dismissFailed() {
     setFailedMessage(null);
     pendingId.current = null;
   }
@@ -57,7 +62,7 @@ export function useChat({
 
     let conversationId = retry ? failedMessage?.conversationId ?? null : activeId;
     let pendingMessageId = pendingId.current;
-    if (!pendingMessageId) {
+    if (!retry || !pendingMessageId) {
       pendingMessageId = `pending-${crypto.randomUUID()}`;
       pendingId.current = pendingMessageId;
     }
@@ -125,11 +130,19 @@ export function useChat({
     void sendMessage(draft);
   }
 
-  function loadMessages(savedMessages: StoredMessage[]) {
+  function loadMessages(
+    savedMessages: StoredMessage[],
+    conversationId: string,
+  ) {
     setMessages(savedMessages);
     setDraft("");
-    setFailedMessage(null);
-    pendingId.current = null;
+    const lastMessage = savedMessages[savedMessages.length - 1];
+    pendingId.current = lastMessage?.role === "user" ? lastMessage.id : null;
+    setFailedMessage(
+      lastMessage?.role === "user"
+        ? { content: lastMessage.content, conversationId }
+        : null,
+    );
   }
 
   return {
@@ -140,6 +153,7 @@ export function useChat({
     isSending,
     failedMessage,
     sendMessage,
+    dismissFailed,
     submitDraft,
     clearChat,
     loadMessages,

@@ -16,6 +16,7 @@ function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const wasSendingRef = useRef(false);
   const reportError = useCallback((message: string) => {
     setError(message || null);
   }, []);
@@ -66,6 +67,13 @@ function App() {
       );
     }
   }, [health.apiOnline, health.graphAvailable]);
+
+  useEffect(() => {
+    if (wasSendingRef.current && !chat.isSending) {
+      textareaRef.current?.focus();
+    }
+    wasSendingRef.current = chat.isSending;
+  }, [chat.isSending]);
 
   useEffect(() => {
     function handleNewConversationShortcut(event: KeyboardEvent) {
@@ -129,6 +137,11 @@ function App() {
     }
   }
 
+  function dismissFailedMessage() {
+    setError(null);
+    chat.dismissFailed();
+  }
+
   return (
     <div className="app-shell">
       {mobileNavOpen && (
@@ -180,7 +193,7 @@ function App() {
               error={error}
               retryAvailable={chat.failedMessage !== null}
               onRetry={retryMessage}
-              onDismissError={() => setError(null)}
+              onDismissError={dismissFailedMessage}
             />
           )}
           {chat.messages.length === 0 && conversations.isLoadingConversation && (
@@ -196,13 +209,15 @@ function App() {
               kind="notice"
               message={notice}
               onDismiss={() => setNotice(null)}
+              className="mb-2.5"
             />
           )}
           {error && chat.messages.length === 0 && (
             <Banner
               kind="error"
               message={error}
-              onDismiss={() => setError(null)}
+              onDismiss={dismissFailedMessage}
+              className="mt-0 mr-0 mb-2.5 ml-0"
               action={
                 chat.failedMessage ? (
                   <button
@@ -221,7 +236,8 @@ function App() {
             <Banner
               kind="error"
               message="Your message was not answered."
-              onDismiss={() => setError(null)}
+              onDismiss={dismissFailedMessage}
+              className="mt-0 mr-0 mb-2.5 ml-0"
               action={
                 <button
                   className="retry-button"
@@ -236,7 +252,7 @@ function App() {
           )}
           <Composer
             value={chat.draft}
-            disabled={isBusy || chat.failedMessage !== null}
+            disabled={isBusy}
             onChange={chat.setDraft}
             onSubmit={chat.submitDraft}
             onTextareaReady={captureTextarea}

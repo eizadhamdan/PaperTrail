@@ -37,7 +37,7 @@ CHROMA_PERSIST_DIR=./chroma_db
 EMBEDDING_MODEL_NAME=BAAI/bge-small-en-v1.5
 FRONTEND_ORIGIN=http://localhost:5173
 CHAT_HISTORY_DB=./data/chat_history.sqlite3
-PAPERTRAIL_VERIFY_CLAIMS=false
+PAPERTRAIL_VERIFY_CLAIMS=true
 ```
 
 `CHROMA_PERSIST_DIR` is relative to the backend process working directory. The default `./chroma_db` points to this folder's local persistent store. That store is generated/local state and is ignored by Git.
@@ -78,7 +78,7 @@ Chat input is limited to 4,000 characters. The backend loads up to the latest 12
 
 The agent asks Gemini for a validated structured plan that selects graph, semantic, or hybrid retrieval and a supported graph-tool intent. It never executes model-generated Cypher. Graph-only questions use read-only graph tools; semantic-only questions do not require Neo4j; hybrid graph/vector searches run in parallel before deterministic fusion. Graph results are expanded only when the selected route uses the graph.
 
-After reranking, an evidence grader checks whether the retrieved papers address the question. Weak evidence may trigger one meaningfully different query; repeated queries and additional retries are stopped. If no citable evidence remains, the request returns HTTP `422`. If evidence is partial, synthesis must describe the missing facets. Every generated claim must cite retrieved paper IDs. Optional claim verification is disabled by default; set `PAPERTRAIL_VERIFY_CLAIMS=true` to enable it. When enabled and cited abstracts are available, a structured verifier removes unsupported or uncertain claims; if none can be verified, the saved answer is an explicit abstention. If one retriever fails during hybrid search, the agent continues with the other and records the failure; if the only selected backend is unavailable, the API returns HTTP `503`.
+After reranking, an evidence grader checks whether the retrieved papers address the question. Weak evidence may trigger one meaningfully different query; repeated queries and additional retries are stopped. If no citable evidence remains, the request returns HTTP `422`. If evidence is partial, synthesis must describe the missing facets. Every generated claim must cite retrieved paper IDs. Claim verification is enabled by default; set `PAPERTRAIL_VERIFY_CLAIMS=false` to disable it. When enabled and cited abstracts are available, a structured verifier removes unsupported or uncertain claims; if none can be verified, the saved answer is an explicit abstention. If one retriever fails during hybrid search, the agent continues with the other and records the failure; if the only selected backend is unavailable, the API returns HTTP `503`.
 
 The saved retrieval trace includes the selected route and reason, bounded per-attempt queries, retrieved IDs and scores, evidence grades, tool errors, citation IDs, claim-verification outcomes, and model/token usage when reported by Gemini. Routine backend logs record request IDs, node durations, and result counts without logging full prompts or abstracts. The frontend exposes this trace in the “Retrieval evidence” panel. Gemini service outages return a retryable HTTP `503` with retrieval counts when available.
 

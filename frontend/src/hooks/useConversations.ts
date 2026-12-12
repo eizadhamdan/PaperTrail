@@ -50,14 +50,14 @@ export function useConversations({
 
   async function openConversation(
     id: string,
-    onOpened: (messages: StoredMessage[]) => void,
+    onOpened: (messages: StoredMessage[], conversationId: string) => void,
   ) {
     if (isLoadingConversation) return;
     setIsLoadingConversation(true);
     try {
       const conversation = await getConversation(id);
       setActiveId(conversation.id);
-      onOpened(conversation.messages);
+      onOpened(conversation.messages, conversation.id);
     } catch (caught) {
       onError(
         caught instanceof Error

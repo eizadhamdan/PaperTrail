@@ -2,7 +2,7 @@
 
 > A research assistant that combines knowledge-graph traversal and semantic paper search to answer questions about academic literature.
 
-PaperTrail connects structured paper relationships (authors, categories, and methods) with unstructured abstract text. The Python backend uses **LangGraph** for bounded workflow orchestration, **Neo4j** for graph queries, **ChromaDB** for semantic retrieval, **BAAI/bge-reranker-base** for neural reranking, and **Google Gemini** for structured planning, evidence grading, grounded synthesis, and optional claim verification. A separate **React** frontend communicates with the backend over HTTP.
+PaperTrail connects structured paper relationships (authors, categories, and methods) with unstructured abstract text. The Python backend uses **LangGraph** for bounded workflow orchestration, **Neo4j** for graph queries, **ChromaDB** for semantic retrieval, **BAAI/bge-reranker-base** for neural reranking, and **Google Gemini** for structured planning, evidence grading, grounded synthesis, and claim verification. A separate **React** frontend communicates with the backend over HTTP.
 
 ---
 
@@ -101,7 +101,7 @@ Candidate payloads containing paper titles, concepts, and abstract text are scor
 
 ### Grounded Answer Synthesis
 
-The top reranked evidence payloads are formatted into a strict context prompt for Gemini. Every output statement must cite one or more exact paper IDs present in the allowed evidence. Citation IDs are always validated. Optional claim verification is disabled by default; set `PAPERTRAIL_VERIFY_CLAIMS=true` to classify claims as supported, unsupported, or uncertain against cited abstracts. Unsupported and uncertain claims are excluded; if no claims can be verified, PaperTrail returns an explicit abstention. This model-assisted check is not a substitute for reviewing the cited papers.
+The top reranked evidence payloads are formatted into a strict context prompt for Gemini. Every output statement must cite one or more exact paper IDs present in the allowed evidence. Citation IDs are always validated. Claim verification is enabled by default; set `PAPERTRAIL_VERIFY_CLAIMS=false` to disable classification of claims as supported, unsupported, or uncertain against cited abstracts. Unsupported and uncertain claims are excluded; if no claims can be verified, PaperTrail returns an explicit abstention. This model-assisted check is not a substitute for reviewing the cited papers.
 
 ---
 

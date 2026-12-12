@@ -81,7 +81,7 @@ class RetrievalTrace(BaseModel):
     attempts: list[AttemptTrace] = Field(default_factory=list)
     grade: dict[str, Any] | None = None
     llm_usage: list[dict[str, Any]] = Field(default_factory=list)
-    claim_verification_enabled: bool = False
+    claim_verification_enabled: bool = True
     citation_ids: list[str] = Field(default_factory=list)
     claim_verification: list[dict[str, Any]] = Field(default_factory=list)
     abstained: bool = False

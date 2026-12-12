@@ -1,4 +1,4 @@
-import { Menu, Sparkles } from "lucide-react";
+import { ChevronDown, Menu, Sparkles } from "lucide-react";
 import type { GeminiModel } from "../../lib/api";
 
 type TopbarProps = {
@@ -40,18 +40,29 @@ export function Topbar({
           <span className="model-orb">
             <Sparkles size={13} />
           </span>
-          <select
-            aria-label="Gemini model"
-            value={selectedModel}
-            disabled={models.length === 0 || disabled}
-            onChange={(event) => onSelectModel(event.target.value)}
-          >
-            {models.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.display_name}
-              </option>
-            ))}
-          </select>
+          <span className="model-select-content">
+            <span className="model-select-label">Select model</span>
+            <span className="model-select-control">
+              <select
+                aria-label="Select Gemini model"
+                value={selectedModel}
+                disabled={models.length === 0 || disabled}
+                onChange={(event) => onSelectModel(event.target.value)}
+              >
+                {models.length === 0 && (
+                  <option value="" disabled>
+                    Select model
+                  </option>
+                )}
+                {models.map((model) => (
+                  <option key={model.id} value={model.id}>
+                    {model.display_name}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={14} aria-hidden="true" />
+            </span>
+          </span>
         </label>
       </div>
     </header>

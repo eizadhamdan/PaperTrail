@@ -397,8 +397,9 @@ def test_verifier_abstains_when_no_claim_has_cited_abstracts() -> None:
     assert "cannot provide a grounded answer" in result["result"].answer
 
 
-def test_claim_verification_is_disabled_by_default() -> None:
+def test_claim_verification_can_be_disabled_by_configuration() -> None:
     agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.verify_claims = False
     state = {
         "grounded_claims": [
             GroundedClaim(statement="A claim.", source_ids=["W1"])

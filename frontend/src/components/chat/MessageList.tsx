@@ -25,6 +25,7 @@ export function MessageList({
   onDismissError,
 }: MessageListProps) {
   const answerStartRef = useRef<HTMLElement | null>(null);
+  const endRef = useRef<HTMLDivElement>(null);
   const lastAssistantId = [...messages]
     .reverse()
     .find((message) => message.role === "assistant")?.id;
@@ -37,6 +38,10 @@ export function MessageList({
       });
     }
   }, [lastAssistantId]);
+
+  useEffect(() => {
+    if (isSending) endRef.current?.scrollIntoView({ block: "end" });
+  }, [isSending]);
 
   return (
     <section className="message-thread" aria-live="polite">
@@ -77,6 +82,7 @@ export function MessageList({
           kind="error"
           message={error}
           onDismiss={onDismissError}
+          className="mt-[15px] mr-0 mb-5 ml-11"
           action={
             retryAvailable ? (
               <button
@@ -91,6 +97,7 @@ export function MessageList({
           }
         />
       )}
+      <div ref={endRef} />
     </section>
   );
 }
