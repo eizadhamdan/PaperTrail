@@ -6,9 +6,10 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Annotated, Any, Callable, Literal, TypedDict
+from typing import Annotated, Any, Callable, Iterator, Literal, TypedDict
 
 from google import genai
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 from sentence_transformers import CrossEncoder
@@ -368,6 +369,16 @@ class PaperTrailAgent:
         def invoke(state: PaperTrailState) -> dict[str, Any]:
             started = time.perf_counter()
             request_id = state.get("request_id", "")
+            attempt = state.get("retry_count", 0) + 1
+            try:
+                stream_writer = get_stream_writer()
+            except RuntimeError as error:
+                if str(error) != "Called get_config outside of a runnable context":
+                    raise
+                stream_writer = lambda _event: None
+            stream_writer(
+                {"type": "node_start", "node": name, "attempt": attempt}
+            )
             try:
                 update = node(state)
             except Exception:
@@ -376,25 +387,57 @@ class PaperTrailAgent:
                     extra={"agent_request_id": request_id, "agent_node": name},
                 )
                 raise
+            duration_ms = round((time.perf_counter() - started) * 1000)
+            grade = update.get("current_grade", state.get("current_grade"))
+            if isinstance(grade, EvidenceGrade):
+                sufficient = grade.sufficient
+                rewritten_query = grade.rewritten_query
+            elif isinstance(grade, dict):
+                sufficient = grade.get("sufficient")
+                rewritten_query = grade.get("rewritten_query")
+            else:
+                sufficient = None
+                rewritten_query = None
             result_count = max(
                 (
-                    len(update[key])
-                    for key in ("graph_raw_results", "vector_raw_results", "reranked_evidence")
-                    if isinstance(update.get(key), list)
+                    len(update.get(key, state.get(key, [])))
+                    for key in (
+                        "graph_raw_results",
+                        "vector_raw_results",
+                        "reranked_evidence",
+                    )
+                    if isinstance(update.get(key, state.get(key, [])), list)
                 ),
                 default=0,
+            )
+            detail: dict[str, Any] = {
+                "route": update.get("route", state.get("route")),
+                "candidate_count": result_count,
+            }
+            if sufficient is not None:
+                detail["sufficient"] = sufficient
+            if rewritten_query:
+                detail["rewritten_query"] = rewritten_query[:300]
+            stream_writer(
+                {
+                    "type": "node_end",
+                    "node": name,
+                    "attempt": attempt,
+                    "duration_ms": duration_ms,
+                    "detail": detail,
+                }
             )
             logger.info(
                 "Agent node completed",
                 extra={
                     "agent_request_id": request_id,
                     "agent_node": name,
-                    "agent_duration_ms": round((time.perf_counter() - started) * 1000, 2),
+                    "agent_duration_ms": duration_ms,
                     "agent_result_count": result_count,
                     "agent_input_fields": sorted(state.keys()),
                     "agent_output_fields": sorted(update.keys()),
                     "agent_route": update.get("route", state.get("route")),
-                    "agent_attempt": state.get("retry_count", 0) + 1,
+                    "agent_attempt": attempt,
                 },
             )
             return update
@@ -1177,6 +1220,43 @@ class PaperTrailAgent:
         max_retries: int = 1,
     ) -> AgentResult:
         """Run the bounded retrieval workflow; at most one retry is supported."""
+        final_state = self.app.invoke(
+            self._initial_state(
+                user_query, conversation_history, model_name, max_retries
+            )
+        )
+        return final_state["result"]
+
+    def stream_with_evidence(
+        self,
+        user_query: str,
+        conversation_history: list[dict[str, str]] | None = None,
+        model_name: str | None = None,
+        max_retries: int = 1,
+    ) -> Iterator[Any]:
+        """Stream safe workflow progress, then return the grounded result."""
+        final_state = None
+        for mode, chunk in self.app.stream(
+            self._initial_state(
+                user_query, conversation_history, model_name, max_retries
+            ),
+            stream_mode=["custom", "values"],
+        ):
+            if mode == "custom":
+                yield chunk
+            elif mode == "values":
+                final_state = chunk
+        if final_state is None or "result" not in final_state:
+            raise RuntimeError("The agent stream completed without a result.")
+        yield ("result", final_state["result"])
+
+    @staticmethod
+    def _initial_state(
+        user_query: str,
+        conversation_history: list[dict[str, str]] | None,
+        model_name: str | None,
+        max_retries: int,
+    ) -> PaperTrailState:
         normalized_query = user_query.strip()
         if not normalized_query or len(normalized_query) > 4_000:
             raise ValueError("user_query must contain 1 to 4,000 characters.")
@@ -1195,8 +1275,7 @@ class PaperTrailAgent:
             "attempt_history": [],
             "llm_usage": [],
         }
-        final_state = self.app.invoke(initial_state)
-        return final_state["result"]
+        return initial_state
 
     def run(
         self,

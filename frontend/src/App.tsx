@@ -189,10 +189,12 @@ function App() {
             <MessageList
               messages={chat.messages}
               isSending={chat.isSending}
+              progress={chat.progress}
               isLoadingConversation={conversations.isLoadingConversation}
               error={error}
               retryAvailable={chat.failedMessage !== null}
               onRetry={retryMessage}
+              onStopGenerating={chat.stopGenerating}
               onDismissError={dismissFailedMessage}
             />
           )}

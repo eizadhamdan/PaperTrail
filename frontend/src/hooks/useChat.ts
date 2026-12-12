@@ -1,8 +1,9 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiRequestError,
   createConversation,
-  sendChatMessage,
+  streamChatMessage,
+  type AgentProgressEvent,
   type ConversationSummary,
   type StoredMessage,
 } from "../lib/api";
@@ -35,14 +36,26 @@ export function useChat({
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState("");
   const [isSending, setIsSending] = useState(false);
+  const [progress, setProgress] = useState<AgentProgressEvent[]>([]);
   const [failedMessage, setFailedMessage] = useState<FailedMessage | null>(
     null,
   );
   const pendingId = useRef<string | number | null>(null);
+  const abortController = useRef<AbortController | null>(null);
+
+  useEffect(
+    () => () => {
+      abortController.current?.abort();
+    },
+    [],
+  );
 
   function clearChat() {
+    abortController.current?.abort();
+    abortController.current = null;
     setMessages([]);
     setDraft("");
+    setProgress([]);
     setFailedMessage(null);
     pendingId.current = null;
   }
@@ -58,7 +71,10 @@ export function useChat({
     setDraft("");
     onError("");
     setFailedMessage(null);
+    setProgress([]);
     setIsSending(true);
+    const controller = new AbortController();
+    abortController.current = controller;
 
     let conversationId = retry ? failedMessage?.conversationId ?? null : activeId;
     let pendingMessageId = pendingId.current;
@@ -88,11 +104,17 @@ export function useChat({
       const retryStoredMessage = Boolean(
         retry && failedMessage?.conversationId,
       );
-      const response = await sendChatMessage(
+      const response = await streamChatMessage(
         question,
         conversationId,
         selectedModel,
         retryStoredMessage,
+        (event) => {
+          if (event.event === "progress") {
+            setProgress((current) => [...current, event.data]);
+          }
+        },
+        controller.signal,
       );
       upsertConversation(response.conversation);
       setMessages((current) => [
@@ -105,12 +127,18 @@ export function useChat({
       setGraphAvailable(true);
     } catch (caught) {
       setFailedMessage({ content: question, conversationId });
+      const wasAborted =
+        caught instanceof DOMException && caught.name === "AbortError";
       onError(
-        caught instanceof Error
-          ? caught.message
-          : "Something went wrong while contacting PaperTrail.",
+        wasAborted
+          ? "Stopped waiting for the response. The query may continue on the server."
+          : caught instanceof Error
+            ? caught.message
+            : "Something went wrong while contacting PaperTrail.",
       );
-      if (caught instanceof ApiRequestError) {
+      if (wasAborted) {
+        return;
+      } else if (caught instanceof ApiRequestError) {
         setApiOnline(true);
         if (
           caught.status === 503 &&
@@ -122,8 +150,15 @@ export function useChat({
         setApiOnline(false);
       }
     } finally {
+      if (abortController.current === controller) {
+        abortController.current = null;
+      }
       setIsSending(false);
     }
+  }
+
+  function stopGenerating() {
+    abortController.current?.abort();
   }
 
   function submitDraft() {
@@ -151,8 +186,10 @@ export function useChat({
     draft,
     setDraft,
     isSending,
+    progress,
     failedMessage,
     sendMessage,
+    stopGenerating,
     dismissFailed,
     submitDraft,
     clearChat,

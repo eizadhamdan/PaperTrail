@@ -86,6 +86,8 @@ PaperTrail connects structured paper relationships (authors, categories, and met
 
 Retrieval-Augmented Generation (RAG) grounds language models in structured facts and textual evidence. PaperTrail uses **LangGraph (`StateGraph`)** to route a question to graph, semantic, or hybrid retrieval. Hybrid retrieval runs independent tools concurrently; the workflow then fuses and reranks candidates, grades evidence, and permits at most one focused retry. The workflow caps Gemini usage at six logical model calls per query (including optional verification) and allows up to three transient attempts per call. It has explicit termination paths for weak or absent evidence rather than looping indefinitely.
 
+The chat UI streams workflow progress as server-sent events, including retrieval steps and evidence-grading retries, then displays the answer only after its claims have been validated. Answer text is intentionally not streamed, so unverified claims are never shown as a partial answer. Closing the page stops the browser from receiving progress but does not cancel the in-flight agent or Gemini calls on the server.
+
 ### Knowledge Graph
 
 A knowledge graph represents entities as **nodes** and their connections as **relationships**. PaperTrail models `Paper`, `Author`, `Category`, and `Concept` nodes. Relationships include `AUTHORED`, `IN_CATEGORY`, and `USES_METHOD`. Neo4j stores this structure, and Cypher expresses multi-hop traversals such as "which authors published in this category using a specific AI concept?"
@@ -157,6 +159,6 @@ The landing page offers example queries, a query box, and access to previous con
 5. **Bounded Retry:** If a distinct, focused rewrite can help, retrieval runs once more; repeated queries and further attempts stop.
 6. **Grounded Answer:** Gemini synthesizes claims with retrieved source IDs. IDs are always checked; claims can optionally be verified against cited abstracts.
 
-The retrieval panel shows the selected route, attempt history, evidence grades, source records, and verification outcomes.
+The live checklist shows the selected route and retrieval steps while the retrieval panel preserves the attempt history, evidence grades, source records, and verification outcomes.
 
 ---

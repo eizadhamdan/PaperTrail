@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -200,6 +201,141 @@ def test_chat_retry_reuses_saved_user_message(client: TestClient, monkeypatch) -
     assert repeated.status_code == 200
     assert repeated.json()["assistant_message"]["content"] == "A grounded answer."
     assert len(agent.calls) == 2
+
+
+def test_stream_chat_emits_progress_then_persists_result(
+    client: TestClient, monkeypatch
+) -> None:
+    class StreamingAgent:
+        def stream_with_evidence(self, *_args, **_kwargs):
+            yield {"type": "node_start", "node": "evidence_grader", "attempt": 1}
+            yield {
+                "type": "node_end",
+                "node": "evidence_grader",
+                "attempt": 1,
+                "duration_ms": 12,
+                "detail": {"sufficient": True},
+            }
+            yield (
+                "result",
+                AgentResult(
+                    answer="A grounded answer.",
+                    retrieval={
+                        "graph_queries": [],
+                        "graph_result_count": 0,
+                        "graph_records": [],
+                        "graph_results_truncated": False,
+                        "vector_hit_count": 0,
+                        "vector_sources": [],
+                    },
+                ),
+            )
+
+    monkeypatch.setattr(api, "get_agent", lambda: StreamingAgent())
+    conversation_id = client.post("/api/conversations").json()["id"]
+
+    response = client.post(
+        "/api/chat/stream",
+        json={"message": "A research question", "conversation_id": conversation_id},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"
+    events = [
+        block
+        for block in response.text.strip().split("\n\n")
+        if block.strip()
+    ]
+    assert [block.splitlines()[0] for block in events] == [
+        "event: progress",
+        "event: progress",
+        "event: result",
+    ]
+    result = json.loads(events[-1].split("data: ", 1)[1])
+    assert result["answer"] == "A grounded answer."
+    assert result["assistant_message"]["content"] == "A grounded answer."
+    saved = client.get(f"/api/conversations/{conversation_id}").json()["messages"]
+    assert [message["role"] for message in saved] == ["user", "assistant"]
+
+
+def test_stream_chat_errors_and_retries_like_one_shot_chat(
+    client: TestClient, monkeypatch
+) -> None:
+    class RetryStreamingAgent:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def stream_with_evidence(self, message, history, model_name):
+            self.calls.append((message, history, model_name))
+            yield {"type": "node_start", "node": "graph_retrieval", "attempt": 1}
+            if len(self.calls) == 1:
+                raise GraphUnavailableError("Neo4j is offline")
+            yield (
+                "result",
+                AgentResult(
+                    answer="Recovered answer.",
+                    retrieval={
+                        "graph_queries": [],
+                        "graph_result_count": 0,
+                        "graph_records": [],
+                        "graph_results_truncated": False,
+                        "vector_hit_count": 0,
+                        "vector_sources": [],
+                    },
+                ),
+            )
+
+    agent = RetryStreamingAgent()
+    monkeypatch.setattr(api, "get_agent", lambda: agent)
+    conversation_id = client.post("/api/conversations").json()["id"]
+    request = {
+        "message": "Retry this streamed question",
+        "conversation_id": conversation_id,
+    }
+
+    failed = client.post("/api/chat/stream", json=request)
+    failed_events = failed.text.strip().split("\n\n")
+    assert [block.splitlines()[0] for block in failed_events] == [
+        "event: progress",
+        "event: error",
+    ]
+    error = json.loads(failed_events[-1].split("data: ", 1)[1])
+    assert error["status"] == 503
+    assert "knowledge graph" in error["detail"].lower()
+
+    retried = client.post(
+        "/api/chat/stream", json={**request, "retry": True}
+    )
+    retry_events = retried.text.strip().split("\n\n")
+    assert [block.splitlines()[0] for block in retry_events] == [
+        "event: progress",
+        "event: result",
+    ]
+    assert agent.calls[0][1] == agent.calls[1][1] == []
+    assert agent.calls[0][2] == agent.calls[1][2]
+
+    repeated = client.post(
+        "/api/chat/stream", json={**request, "retry": True}
+    )
+    assert repeated.text.startswith("event: result\n")
+    assert len(agent.calls) == 2
+    saved = client.get(f"/api/conversations/{conversation_id}").json()["messages"]
+    assert [message["role"] for message in saved] == ["user", "assistant"]
+
+
+def test_stream_chat_preparation_errors_are_http_responses(
+    client: TestClient, monkeypatch
+) -> None:
+    monkeypatch.setattr(api, "get_agent", lambda: pytest.fail("agent must not run"))
+
+    response = client.post(
+        "/api/chat/stream",
+        json={"message": "Question", "conversation_id": "missing"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Conversation not found."
 
 
 def test_chat_retry_rejects_a_different_latest_message(client: TestClient) -> None:

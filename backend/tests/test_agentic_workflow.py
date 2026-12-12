@@ -122,6 +122,32 @@ def test_router_invokes_only_selected_retrievers(mode, expected_events) -> None:
     assert result["result"].answer == "answer"
 
 
+def test_stream_with_evidence_emits_progress_and_result() -> None:
+    agent = _agent_with_route("semantic", [])
+
+    streamed = list(
+        agent.stream_with_evidence(
+            "graph retrieval", model_name="test-model"
+        )
+    )
+
+    assert streamed[-1][0] == "result"
+    assert streamed[-1][1].answer == "answer"
+    progress = streamed[:-1]
+    assert progress[0] == {
+        "type": "node_start",
+        "node": "query_understanding",
+        "attempt": 1,
+    }
+    assert all(event["type"] in {"node_start", "node_end"} for event in progress)
+    assert any(
+        event["node"] == "evidence_grader"
+        and event["type"] == "node_end"
+        and event["detail"]["sufficient"] is True
+        for event in progress
+    )
+
+
 def test_semantic_route_does_not_probe_neo4j(monkeypatch) -> None:
     monkeypatch.setattr(
         agent_module,

@@ -71,8 +71,11 @@ The API listens at `http://127.0.0.1:8000` by default. Useful routes:
 - `GET /api/conversations/{id}` loads a conversation and its ordered messages.
 - `DELETE /api/conversations/{id}` deletes the conversation and its messages.
 - `POST /api/chat` accepts JSON such as `{"message":"Find papers about graph neural networks","conversation_id":"..."}` and returns the answer, retrieval trace, and stored user/assistant messages.
+- `POST /api/chat/stream` accepts the same JSON and streams progress events followed by the same response JSON as a `result` event. Failures after streaming begins are delivered as `error` events; pre-stream validation errors remain ordinary HTTP errors.
 
-`POST /api/chat` also accepts an optional `model_id`, which must match an entry in the model catalog. The selected model is used for planning, evidence grading, and synthesis; when enabled, it is also used for claim verification. Omitted IDs use `default_model`. Each query is limited to six logical Gemini calls (the one-retry path with verification enabled) and each call is retried up to three times for transient failures with exponential backoff.
+Both chat endpoints also accept an optional `model_id`, which must match an entry in the model catalog. The selected model is used for planning, evidence grading, and synthesis; when enabled, it is also used for claim verification. Omitted IDs use `default_model`. Each query is limited to six logical Gemini calls (the one-retry path with verification enabled) and each call is retried up to three times for transient failures with exponential backoff.
+
+The stream reports progress only; grounded answer text is withheld until synthesis and claim validation finish. If a browser disconnects, the server continues running the agent to completion.
 
 Chat input is limited to 4,000 characters. The backend loads up to the latest 12 stored turns as synthesis context; the browser cannot supply or alter that history through the chat request.
 
