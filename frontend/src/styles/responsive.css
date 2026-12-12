@@ -1,0 +1,141 @@
+@media (max-width: 760px) {
+  .sidebar {
+    position: fixed;
+    z-index: 20;
+    inset: 0 auto 0 0;
+    width: min(300px, calc(100vw - 46px));
+    transform: translateX(-101%);
+    transition: transform 0.23s ease;
+    box-shadow: 12px 0 34px rgba(28, 40, 31, 0.1);
+  }
+  .sidebar.sidebar-open {
+    transform: translateX(0);
+  }
+  .mobile-close,
+  .mobile-menu {
+    display: grid;
+  }
+  .mobile-close {
+    margin-left: auto;
+  }
+  .mobile-scrim {
+    position: fixed;
+    z-index: 19;
+    inset: 0;
+    border: 0;
+    background: rgba(25, 37, 29, 0.28);
+  }
+  .topbar {
+    flex-basis: 60px;
+    height: 60px;
+    padding: 0 17px;
+  }
+  .topbar-leading {
+    gap: 8px;
+  }
+  .topbar-trailing {
+    gap: 9px;
+  }
+  .model-indicator {
+    font-size: 0;
+  }
+  .model-select-wrap {
+    max-width: 164px;
+    gap: 6px;
+    padding: 5px 7px;
+  }
+  .model-select-wrap {
+    min-width: 0;
+    max-width: 164px;
+    padding: 5px 7px;
+    gap: 6px;
+  }
+  .model-select-trigger {
+    max-width: 112px;
+    font-size: 12px;
+  }
+  .model-orb {
+    width: 25px;
+    height: 25px;
+  }
+  .model-select-label {
+    font-size: 9px;
+  }
+  .breadcrumb {
+    max-width: 48vw;
+    font-size: 13px;
+  }
+  .breadcrumb > span:first-child,
+  .breadcrumb-separator {
+    display: none;
+  }
+  .conversation-delete {
+    opacity: 1;
+  }
+  .chat-scroll-empty {
+    align-items: flex-start;
+  }
+  .welcome-view {
+    width: calc(100% - 38px);
+    padding-top: 54px;
+  }
+  .welcome-view h1 {
+    font-size: 48px;
+  }
+  .welcome-copy {
+    margin: 16px 0 27px;
+    font-size: 13px;
+  }
+  .suggestion-card {
+    grid-template-columns: 28px 1fr 16px;
+    gap: 7px;
+    min-height: 62px;
+    font-size: 13px;
+  }
+  .message-thread,
+  .composer-area {
+    width: calc(100% - 32px);
+  }
+  .message-thread {
+    padding-top: 27px;
+  }
+  .message-content-wrap {
+    max-width: 88%;
+  }
+}
+
+@media (max-width: 420px) {
+  .topbar {
+    padding: 0 10px;
+  }
+  .avatar {
+    width: 27px;
+    height: 27px;
+  }
+  .welcome-view {
+    padding-top: 36px;
+  }
+  .welcome-view h1 {
+    font-size: 43px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-select-wrap,
+  .model-select-chevron,
+  .model-select-menu,
+  .model-select-option {
+    transition-duration: 0.01ms;
+  }
+}

@@ -1,0 +1,48 @@
+:root {
+  font-family: "DM Sans", "Segoe UI", sans-serif;
+  color: #25332d;
+  background: #fff;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --ink: #25332d;
+  --muted: #68756b;
+  --line: #e3e5dc;
+  --paper: #fff;
+  --white: #fffefa;
+  --forest: #065f46;
+  --forest-dark: #064e3b;
+  --sage: #e5eee7;
+  --clay: #b96049;
+  --serif: "Newsreader", "Iowan Old Style", "Palatino Linotype", serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+  min-width: 360px;
+}
+
+button,
+textarea {
+  font: inherit;
+}
+
+button {
+  color: inherit;
+}
+
+button:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #6e9a7c;
+  outline-offset: 2px;
+}

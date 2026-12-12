@@ -1,0 +1,18 @@
+@import "tailwindcss";
+
+@import "./base.css";
+@import "./sidebar.css";
+@import "./layout.css";
+@import "./welcome.css";
+@import "./messages.css";
+@import "./evidence.css";
+@import "./composer.css";
+@import "./responsive.css";
+
+@plugin "@tailwindcss/typography";
+
+@theme {
+  --font-sans: "DM Sans", "Segoe UI", sans-serif;
+  --font-display: "Newsreader", Georgia, serif;
+  --color-accent: #065f46;
+}

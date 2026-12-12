@@ -56,6 +56,12 @@ python -m pip install -r requirements.txt
 python -m pip install -e .
 ```
 
+For the Colab-oriented paper collection script, install its optional dependency from `backend/`:
+
+```bash
+python -m pip install -e ".[colab]"
+```
+
 Start the API from `backend/`:
 
 ```bash

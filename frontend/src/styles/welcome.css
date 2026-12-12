@@ -1,0 +1,136 @@
+.welcome-view {
+  width: min(620px, calc(100% - 48px));
+  padding: 48px 0 40px;
+  animation: arrive 0.5s ease both;
+}
+
+.welcome-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 18px;
+  color: var(--forest);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 1.35px;
+}
+
+.eyebrow-line {
+  width: 24px;
+  height: 1px;
+  background: #98b09b;
+}
+
+.welcome-view h1 {
+  margin: 0;
+  color: #27392f;
+  font-family: var(--serif);
+  font-size: 56px;
+  font-weight: 500;
+  line-height: 0.99;
+  letter-spacing: 0;
+}
+
+.welcome-view h1 em {
+  color: var(--forest);
+  font-weight: 500;
+}
+
+.welcome-copy {
+  max-width: 480px;
+  margin: 19px 0 33px;
+  color: #59665c;
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+.suggestion-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #dfe3da;
+  color: #687569;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 1.15px;
+}
+
+.suggestion-heading svg {
+  color: #8ca18e;
+}
+
+.suggestion-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.suggestion-card {
+  display: grid;
+  grid-template-columns: 34px 1fr 20px;
+  align-items: center;
+  gap: 10px;
+  min-height: 57px;
+  padding: 8px 6px;
+  border: 0;
+  border-bottom: 1px solid #e4e6de;
+  background: transparent;
+  color: #344339;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.45;
+  cursor: pointer;
+  transition:
+    padding 0.18s,
+    color 0.18s,
+    background 0.18s;
+}
+
+.suggestion-card:hover {
+  padding-left: 11px;
+  color: var(--forest-dark);
+  background: rgba(229, 238, 231, 0.58);
+}
+
+.suggestion-index {
+  color: #b07a65;
+  font-family: var(--serif);
+  font-size: 13px;
+}
+
+.index-2 {
+  color: #658a72;
+}
+
+.index-3 {
+  color: #a88e54;
+}
+
+.suggestion-arrow {
+  color: #9ba398;
+  transform: rotate(45deg);
+}
+
+.capability-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 21px;
+  color: #647166;
+  font-size: 13px;
+}
+
+.capability-note svg {
+  color: #4d8465;
+}
+
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

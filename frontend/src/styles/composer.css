@@ -1,0 +1,30 @@
+.retry-button {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.retry-button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.composer-area {
+  flex: 0 0 auto;
+  width: min(980px, calc(100% - 72px));
+  margin: 0 auto;
+  padding: 10px 0 20px;
+}
+
+.disclaimer {
+  margin-top: 9px;
+  color: #334155;
+  text-align: center;
+  font-size: 14px;
+}
