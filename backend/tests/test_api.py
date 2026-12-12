@@ -150,6 +150,57 @@ def test_chat_endpoint_persists_messages_and_uses_stored_history(
     assert detail["messages"][1]["retrieval"]["graph_result_count"] == 1
 
 
+def test_chat_endpoint_routes_explicit_agent_mode_and_persists_tool_trace(
+    client: TestClient, monkeypatch
+) -> None:
+    class ReactAgent:
+        def run_with_evidence(
+            self, message, history, model_name, agent_mode
+        ) -> AgentResult:
+            assert message == "Search with ReAct"
+            assert agent_mode == "react"
+            return AgentResult(
+                answer="Grounded answer.",
+                retrieval={
+                    "agent_mode": agent_mode,
+                    "graph_queries": [],
+                    "graph_result_count": 0,
+                    "graph_records": [],
+                    "graph_results_truncated": False,
+                    "vector_hit_count": 0,
+                    "vector_sources": [],
+                    "tool_calls": [
+                        {
+                            "step": 1,
+                            "tool": "finish_search",
+                            "arguments": {"reason": "Done"},
+                            "result_count": 0,
+                            "duration_ms": 1.5,
+                            "error": None,
+                        }
+                    ],
+                },
+            )
+
+    monkeypatch.setattr(api, "get_agent", lambda: ReactAgent())
+    conversation_id = client.post("/api/conversations").json()["id"]
+    response = client.post(
+        "/api/chat",
+        json={
+            "message": "Search with ReAct",
+            "conversation_id": conversation_id,
+            "agent_mode": "react",
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["retrieval"]["agent_mode"] == "react"
+    assert result["retrieval"]["tool_calls"][0]["tool"] == "finish_search"
+    saved = client.get(f"/api/conversations/{conversation_id}").json()["messages"]
+    assert saved[-1]["retrieval"]["tool_calls"] == result["retrieval"]["tool_calls"]
+
+
 def test_chat_retry_reuses_saved_user_message(client: TestClient, monkeypatch) -> None:
     class RetryAgent:
         def __init__(self) -> None:
@@ -216,6 +267,15 @@ def test_stream_chat_emits_progress_then_persists_result(
                 "duration_ms": 12,
                 "detail": {"sufficient": True},
             }
+            yield {
+                "type": "tool_call",
+                "step": 1,
+                "tool": "search_graph",
+                "arguments": {"terms": ["retrieval"]},
+                "result_count": 2,
+                "duration_ms": 12.5,
+                "error": None,
+            }
             yield (
                 "result",
                 AgentResult(
@@ -250,6 +310,7 @@ def test_stream_chat_emits_progress_then_persists_result(
     assert [block.splitlines()[0] for block in events] == [
         "event: progress",
         "event: progress",
+        "event: tool_call",
         "event: result",
     ]
     result = json.loads(events[-1].split("data: ", 1)[1])

@@ -7,8 +7,33 @@ type AgentAttemptsProps = {
 export function AgentAttempts({ retrieval }: AgentAttemptsProps) {
   return (
     <>
+      {retrieval.agent_mode && (
+        <p className="retrieval-note">Retrieval mode: {retrieval.agent_mode}</p>
+      )}
       {retrieval.route_reason && (
         <p className="retrieval-note">Route: {retrieval.route_reason}</p>
+      )}
+      {retrieval.tool_calls && retrieval.tool_calls.length > 0 && (
+        <section className="retrieval-section">
+          <h4>Tool calls</h4>
+          {retrieval.tool_calls.map((call, index) => (
+            <details
+              className="retrieval-query"
+              key={`tool-${call.step}-${call.tool}-${index}`}
+            >
+              <summary>
+                Step {call.step} · {call.tool} · {call.result_count} results ·{" "}
+                {call.duration_ms} ms
+              </summary>
+              <p className="retrieval-note">
+                Arguments: {JSON.stringify(call.arguments)}
+              </p>
+              {call.error && (
+                <p className="retrieval-note">Error: {call.error}</p>
+              )}
+            </details>
+          ))}
+        </section>
       )}
       {retrieval.attempts && retrieval.attempts.length > 0 && (
         <section className="retrieval-section">

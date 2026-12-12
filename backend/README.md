@@ -8,7 +8,7 @@ For the overall architecture and the GraphRAG concepts used here, see the [repos
 
 - `src/papertrail/api.py`: FastAPI application. It exposes conversation CRUD, chat, and health endpoints.
 - `src/papertrail/chat_store.py`: SQLite schema and persistence operations for conversations and ordered messages.
-- `src/papertrail/agent.py`: Uses a structured Gemini plan to select graph, semantic, or hybrid retrieval; grades evidence, permits one focused retry, synthesizes cited claims, and optionally verifies claim support when abstracts are available.
+- `src/papertrail/agent.py`: Selects either structured graph/semantic/hybrid routing or a bounded Gemini ReAct retrieval loop; both reuse fusion, reranking, evidence grading, synthesis, and optional claim verification.
 - `src/papertrail/graph_store.py`: Creates the Neo4j driver, imports graph triples, and executes Cypher.
 - `src/papertrail/vector_store.py`: Imports precomputed embeddings to ChromaDB and performs vector retrieval. The embedding model is cached for reuse within the process.
 - `src/papertrail/tools/`: Typed graph and vector retrieval contracts. Graph tools use fixed parameterized read queries and cap result sizes.
@@ -73,17 +73,17 @@ The API listens at `http://127.0.0.1:8000` by default. Useful routes:
 - `POST /api/chat` accepts JSON such as `{"message":"Find papers about graph neural networks","conversation_id":"..."}` and returns the answer, retrieval trace, and stored user/assistant messages.
 - `POST /api/chat/stream` accepts the same JSON and streams progress events followed by the same response JSON as a `result` event. Failures after streaming begins are delivered as `error` events; pre-stream validation errors remain ordinary HTTP errors.
 
-Both chat endpoints also accept an optional `model_id`, which must match an entry in the model catalog. The selected model is used for planning, evidence grading, and synthesis; when enabled, it is also used for claim verification. Omitted IDs use `default_model`. Each query is limited to six logical Gemini calls (the one-retry path with verification enabled) and each call is retried up to three times for transient failures with exponential backoff.
+Both chat endpoints also accept an optional `model_id`, which must match an entry in the model catalog, and `agent_mode` (`router` or `react`). When omitted, `PAPERTRAIL_AGENT_MODE` selects the mode and defaults to `router`. The selected model is used for planning, evidence grading, and synthesis; when enabled, it is also used for claim verification. ReAct uses a catalog flash model for its tool-selection loop when available; `PAPERTRAIL_REACT_MODEL` can select another catalog model. Router queries allow six model calls; ReAct allows ten overall, at most four tool-selection steps, three tool calls per step, and 30 seconds in the loop. Each Gemini call is retried up to three times for transient failures with exponential backoff.
 
 The stream reports progress only; grounded answer text is withheld until synthesis and claim validation finish. If a browser disconnects, the server continues running the agent to completion.
 
 Chat input is limited to 4,000 characters. The backend loads up to the latest 12 stored turns as synthesis context; the browser cannot supply or alter that history through the chat request.
 
-The agent asks Gemini for a validated structured plan that selects graph, semantic, or hybrid retrieval and a supported graph-tool intent. It never executes model-generated Cypher. Graph-only questions use read-only graph tools; semantic-only questions do not require Neo4j; hybrid graph/vector searches run in parallel before deterministic fusion. Graph results are expanded only when the selected route uses the graph.
+Router mode asks Gemini for a validated structured plan that selects graph, semantic, or hybrid retrieval and a supported graph-tool intent. ReAct mode asks Gemini to choose among fixed, read-only tools (`search_abstracts`, `search_graph`, author/paper lookup, and `finish_search`). It never executes model-generated Cypher. Both modes feed the same deterministic fusion and downstream evidence workflow. Graph expansion runs when graph results are available.
 
 After reranking, an evidence grader checks whether the retrieved papers address the question. Weak evidence may trigger one meaningfully different query; repeated queries and additional retries are stopped. If no citable evidence remains, the request returns HTTP `422`. If evidence is partial, synthesis must describe the missing facets. Every generated claim must cite retrieved paper IDs. Claim verification is enabled by default; set `PAPERTRAIL_VERIFY_CLAIMS=false` to disable it. When enabled and cited abstracts are available, a structured verifier removes unsupported or uncertain claims; if none can be verified, the saved answer is an explicit abstention. If one retriever fails during hybrid search, the agent continues with the other and records the failure; if the only selected backend is unavailable, the API returns HTTP `503`.
 
-The saved retrieval trace includes the selected route and reason, bounded per-attempt queries, retrieved IDs and scores, evidence grades, tool errors, citation IDs, claim-verification outcomes, and model/token usage when reported by Gemini. Routine backend logs record request IDs, node durations, and result counts without logging full prompts or abstracts. The frontend exposes this trace in the “Retrieval evidence” panel. Gemini service outages return a retryable HTTP `503` with retrieval counts when available.
+The saved retrieval trace includes the selected mode and route, bounded per-attempt queries, tool-call arguments/results/timing/errors, retrieved IDs and scores, evidence grades, citation IDs, claim-verification outcomes, and model/token usage when reported by Gemini. Routine backend logs record request IDs, node durations, and result counts without logging full prompts or abstracts. The frontend exposes this trace in the “Retrieval evidence” panel. Gemini service outages return a retryable HTTP `503` with retrieval counts when available.
 
 The CLI can be run from the same `backend/` working directory:
 
@@ -125,13 +125,14 @@ These tests validate API persistence, route selection and tool boundaries, bound
 
 ## Retrieval Evaluation
 
-The labeled benchmark is in `evals/questions.json`; it covers graph, semantic, mixed, and unanswerable questions. Run the live evaluation explicitly from `backend/`:
+The labeled benchmark is in `evals/questions.json`; it covers graph, semantic, mixed, and unanswerable questions, with additional graph and unanswerable cases for mode comparison. Run each live evaluation explicitly from `backend/`:
 
 ```bash
-python -m evals.run_eval --live --output evals/results/baseline.json
+python -m evals.run_eval --live --mode router
+python -m evals.run_eval --live --mode react
 ```
 
-`--live` is required because the run calls Gemini and the configured local databases. The report includes retrieval recall@5, MRR@5, citation-ID validity, unanswerable abstention, latency percentiles, model-call/token counts when available, per-question errors, and a hash of the raw-paper corpus. Claim entailment is reported as a separate manual-review metric and is not inferred from citation-ID validity. Review benchmark labels and facets before using scores as a release gate.
+`--live` is required because the run calls Gemini and the configured local databases. By default, the reports are written to `evals/results/router.json` and `evals/results/react.json`. Each report includes aggregate and per-question-type retrieval recall@5, MRR@5, citation-ID validity, unanswerable abstention, average tool/model calls, latency percentiles, token usage when reported, per-question errors, and a hash of the raw-paper corpus. Claim entailment is reported as a separate manual-review metric and is not inferred from citation-ID validity. Review benchmark labels and facets before using scores as a release gate.
 
 ## Deployment Note
 

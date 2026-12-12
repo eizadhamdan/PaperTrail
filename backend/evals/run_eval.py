@@ -18,7 +18,7 @@ from papertrail.agent import (
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY_ROOT = BACKEND_ROOT.parent
 DEFAULT_QUESTIONS = BACKEND_ROOT / "evals" / "questions.json"
-DEFAULT_OUTPUT = BACKEND_ROOT / "evals" / "results" / "baseline.json"
+RESULTS_DIR = BACKEND_ROOT / "evals" / "results"
 CORPUS_PATH = REPOSITORY_ROOT / "data" / "raw_arxiv_papers.json"
 
 
@@ -38,6 +38,8 @@ def evaluate_questions(
     records = []
     latencies = []
     token_counts = []
+    tool_call_counts = []
+    model_call_counts = []
     answer_count = 0
     citation_valid_count = 0
     unanswerable_count = 0
@@ -100,6 +102,7 @@ def evaluate_questions(
             citation_valid_count += int(citation_valid)
 
         usage = retrieval.get("llm_usage", [])
+        tool_calls = retrieval.get("tool_calls", [])
         token_values = [
             item.get("total_tokens")
             for item in usage
@@ -107,6 +110,10 @@ def evaluate_questions(
         ]
         if token_values:
             token_counts.extend(token_values)
+        tool_call_count = len(tool_calls) if isinstance(tool_calls, list) else 0
+        model_call_count = len(usage) if isinstance(usage, list) else 0
+        tool_call_counts.append(tool_call_count)
+        model_call_counts.append(model_call_count)
 
         records.append(
             {
@@ -123,11 +130,53 @@ def evaluate_questions(
                 "abstained": abstained,
                 "citation_ids_valid": citation_valid,
                 "latency_ms": round(elapsed_ms, 2),
-                "gemini_calls": len(usage),
+                "tool_calls": tool_call_count,
+                "model_calls": model_call_count,
+                "gemini_calls": model_call_count,
                 "tokens": sum(token_values),
                 "error_type": error_type,
             }
         )
+
+    by_type = {}
+    for question_type in dict.fromkeys(record["type"] for record in records):
+        typed_records = [
+            record for record in records if record["type"] == question_type
+        ]
+        typed_relevant = sum(
+            len(record["expected_paper_ids"]) for record in typed_records
+        )
+        typed_retrieved = sum(
+            len(set(record["retrieved_paper_ids"]) & set(record["expected_paper_ids"]))
+            for record in typed_records
+        )
+        typed_ranks = [
+            record["reciprocal_rank"]
+            for record in typed_records
+            if record["expected_paper_ids"]
+        ]
+        by_type[question_type] = {
+            "question_count": len(typed_records),
+            "recall_at_5": (
+                typed_retrieved / typed_relevant if typed_relevant else None
+            ),
+            "mrr_at_5": statistics.mean(typed_ranks) if typed_ranks else None,
+            "average_tool_calls": statistics.mean(
+                record["tool_calls"] for record in typed_records
+            ),
+            "average_model_calls": statistics.mean(
+                record["model_calls"] for record in typed_records
+            ),
+            "latency_ms_p50": _percentile(
+                [record["latency_ms"] for record in typed_records], 0.50
+            ),
+            "latency_ms_p95": _percentile(
+                [record["latency_ms"] for record in typed_records], 0.95
+            ),
+            "average_tokens": statistics.mean(
+                record["tokens"] for record in typed_records
+            ),
+        }
 
     summary = {
         "question_count": len(questions),
@@ -150,12 +199,22 @@ def evaluate_questions(
         "latency_ms_p50": _percentile(latencies, 0.50),
         "latency_ms_p95": _percentile(latencies, 0.95),
         "gemini_calls_per_query": (
-            statistics.mean(record["gemini_calls"] for record in records)
+            statistics.mean(model_call_counts) if model_call_counts else None
+        ),
+        "average_tool_calls": (
+            statistics.mean(tool_call_counts) if tool_call_counts else None
+        ),
+        "average_model_calls": (
+            statistics.mean(model_call_counts) if model_call_counts else None
+        ),
+        "average_reported_tokens_per_query": (
+            statistics.mean(record["tokens"] for record in records)
             if records
             else None
         ),
         "total_reported_tokens": sum(token_counts),
         "failed_query_count": sum(record["error_type"] is not None for record in records),
+        "by_type": by_type,
     }
     return {"summary": summary, "results": records}
 
@@ -176,8 +235,14 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=DEFAULT_OUTPUT,
-        help="Result JSON path; defaults to evals/results/baseline.json.",
+        default=None,
+        help="Result JSON path; defaults to evals/results/<mode>.json.",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("router", "react"),
+        default="router",
+        help="Retrieval policy to evaluate.",
     )
     args = parser.parse_args()
     if not args.live:
@@ -194,7 +259,12 @@ def main() -> None:
         parser.error("Benchmark question IDs must be unique.")
 
     agent = PaperTrailAgent()
-    report = evaluate_questions(questions, agent.run_with_evidence)
+    report = evaluate_questions(
+        questions,
+        lambda question: agent.run_with_evidence(
+            question, agent_mode=args.mode
+        ),
+    )
     corpus_digest = (
         hashlib.sha256(CORPUS_PATH.read_bytes()).hexdigest()
         if CORPUS_PATH.is_file()
@@ -204,10 +274,12 @@ def main() -> None:
         "benchmark_version": benchmark.get("version"),
         "corpus": benchmark.get("corpus"),
         "corpus_sha256": corpus_digest,
+        "agent_mode": args.mode,
         **report,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(
+    output_path = args.output or RESULTS_DIR / f"{args.mode}.json"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
         json.dumps(output, indent=2, ensure_ascii=True) + "\n",
         encoding="utf-8",
     )
@@ -220,7 +292,7 @@ def main() -> None:
             **summary
         )
     )
-    print(f"Report written to {args.output}")
+    print(f"Report written to {output_path}")
 
 
 if __name__ == "__main__":

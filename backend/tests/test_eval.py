@@ -36,6 +36,7 @@ def test_eval_metrics_report_retrieval_citations_and_abstention() -> None:
                     "reranked_papers": [{"paper_id": "X"}, {"paper_id": "B"}],
                     "citation_ids": ["B"],
                     "llm_usage": [{"total_tokens": 40}],
+                    "tool_calls": [{"tool": "search_abstracts"}],
                 },
             )
         return AgentResult(
@@ -55,4 +56,8 @@ def test_eval_metrics_report_retrieval_citations_and_abstention() -> None:
     assert summary["citation_id_validity_rate"] == 1
     assert summary["unanswerable_abstention_rate"] == 1
     assert summary["total_reported_tokens"] == 40
+    assert summary["average_tool_calls"] == pytest.approx(1 / 3)
+    assert summary["average_model_calls"] == pytest.approx(1 / 3)
+    assert summary["by_type"]["semantic"]["question_count"] == 1
+    assert report["results"][0]["tool_calls"] == 1
     assert report["results"][2]["error_type"] == "InsufficientEvidenceError"
