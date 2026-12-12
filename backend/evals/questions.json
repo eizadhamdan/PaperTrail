@@ -118,6 +118,30 @@
       "expected_paper_ids": ["W3095746859"]
     },
     {
+      "id": "graph-recommender-systems",
+      "type": "graph",
+      "question": "Find graph neural network research for recommender systems.",
+      "expected_paper_ids": ["W3097300053", "W4315977496"]
+    },
+    {
+      "id": "graph-time-series",
+      "type": "graph",
+      "question": "Which graph neural network papers address time-series forecasting?",
+      "expected_paper_ids": ["W3080253043", "W3174022889", "W4401567681"]
+    },
+    {
+      "id": "graph-materials-science",
+      "type": "graph",
+      "question": "Find work applying graph neural networks to materials science and chemistry.",
+      "expected_paper_ids": ["W4310273071", "W4225405705"]
+    },
+    {
+      "id": "knowledge-graph-recommenders",
+      "type": "graph",
+      "question": "Find research on knowledge graph-based recommender systems.",
+      "expected_paper_ids": ["W3091993229"]
+    },
+    {
       "id": "llm-knowledge-graphs",
       "type": "mixed",
       "question": "What roadmap connects large language models with knowledge graphs?",
@@ -151,6 +175,24 @@
       "id": "out-of-corpus-papertrail",
       "type": "unanswerable",
       "question": "Which PaperTrail backend commit introduced the second production deployment, and who approved it?",
+      "expected_paper_ids": []
+    },
+    {
+      "id": "out-of-corpus-weather",
+      "type": "unanswerable",
+      "question": "What was the exact weather at my home at noon yesterday?",
+      "expected_paper_ids": []
+    },
+    {
+      "id": "out-of-corpus-workstation",
+      "type": "unanswerable",
+      "question": "Which GPU model and memory configuration did I use on my workstation yesterday?",
+      "expected_paper_ids": []
+    },
+    {
+      "id": "out-of-corpus-travel",
+      "type": "unanswerable",
+      "question": "What flight did I take on my last trip, and what seat was I assigned?",
       "expected_paper_ids": []
     }
   ]

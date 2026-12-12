@@ -14,6 +14,7 @@ export type VectorSource = {
 
 export type RetrievalTrace = {
   request_id?: string | null;
+  agent_mode?: "router" | "react";
   route?: "graph" | "semantic" | "hybrid" | null;
   route_reason?: string | null;
   attempt?: number;
@@ -45,6 +46,14 @@ export type RetrievalTrace = {
     rewritten_query?: string | null;
   } | null;
   errors?: { tool: string; error: string }[];
+  tool_calls?: {
+    step: number;
+    tool: string;
+    arguments: Record<string, unknown>;
+    result_count: number;
+    duration_ms: number;
+    error?: string | null;
+  }[];
   llm_usage?: {
     node: string;
     model: string;
@@ -113,6 +122,10 @@ export type AgentProgressEvent = {
 
 export type ChatStreamEvent =
   | { event: "progress"; data: AgentProgressEvent }
+  | {
+      event: "tool_call";
+      data: NonNullable<RetrievalTrace["tool_calls"]>[number];
+    }
   | { event: "result"; data: ChatResponse }
   | { event: "error"; data: { status: number; detail: string } };
 
@@ -206,6 +219,7 @@ export async function sendChatMessage(
   conversationId: string,
   modelId: string,
   retry = false,
+  agentMode?: "router" | "react",
 ): Promise<ChatResponse> {
   const response = await fetch(`${apiBase}/api/chat`, {
     method: "POST",
@@ -214,6 +228,7 @@ export async function sendChatMessage(
       message,
       conversation_id: conversationId,
       model_id: modelId || undefined,
+      agent_mode: agentMode,
       retry,
     }),
   });
@@ -238,6 +253,7 @@ export async function streamChatMessage(
   retry: boolean,
   onEvent: (event: ChatStreamEvent) => void,
   signal: AbortSignal,
+  agentMode?: "router" | "react",
 ): Promise<ChatResponse> {
   const response = await fetch(`${apiBase}/api/chat/stream`, {
     method: "POST",
@@ -249,6 +265,7 @@ export async function streamChatMessage(
       message: question,
       conversation_id: conversationId,
       model_id: modelId || undefined,
+      agent_mode: agentMode,
       retry,
     }),
     signal,
@@ -295,6 +312,11 @@ export async function streamChatMessage(
       } else if (parsed.event === "result") {
         result = data as ChatResponse;
         onEvent({ event: "result", data: result });
+      } else if (parsed.event === "tool_call") {
+        onEvent({
+          event: "tool_call",
+          data: data as NonNullable<RetrievalTrace["tool_calls"]>[number],
+        });
       } else if (parsed.event === "error") {
         const error = data as { status?: number; detail?: string };
         throw new ApiRequestError(

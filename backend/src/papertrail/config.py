@@ -22,6 +22,8 @@ VERIFY_CLAIMS = os.getenv("PAPERTRAIL_VERIFY_CLAIMS", "true").strip().lower() in
     "yes",
     "on",
 }
+DEFAULT_AGENT_MODE = os.getenv("PAPERTRAIL_AGENT_MODE", "router").strip().lower()
+REACT_MODEL = os.getenv("PAPERTRAIL_REACT_MODEL")
 
 
 class GeminiModel(TypedDict):

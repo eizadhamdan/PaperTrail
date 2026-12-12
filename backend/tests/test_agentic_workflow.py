@@ -3,6 +3,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from google.genai import types
 
 from papertrail import agent as agent_module
 from papertrail.agent import (
@@ -16,6 +17,7 @@ from papertrail.agent import (
 )
 from papertrail.graph_store import GraphUnavailableError
 from papertrail.tools.vector_tool import VectorStoreUnavailableError
+from papertrail.tools.registry import ToolResult
 
 
 def _route_plan(mode: str) -> dict:
@@ -482,6 +484,220 @@ def test_verifier_abstains_when_no_claim_has_cited_abstracts() -> None:
 
     assert result["result"].retrieval["abstained"] is True
     assert "cannot provide a grounded answer" in result["result"].answer
+
+
+def _function_response(name: str | None = None, arguments: dict | None = None):
+    parts = (
+        [types.Part(function_call=types.FunctionCall(name=name, args=arguments or {}))]
+        if name
+        else [types.Part.from_text(text="Search is complete.")]
+    )
+    return SimpleNamespace(
+        candidates=[SimpleNamespace(content=types.Content(role="model", parts=parts))],
+        usage_metadata=None,
+    )
+
+
+def _react_agent(monkeypatch, responses, execute=None):
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+    agent.verify_claims = False
+    scripted = list(responses)
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: scripted.pop(0),
+    )
+    if execute is not None:
+        monkeypatch.setattr(agent_module, "execute_tool", execute)
+    agent._node_graph_expansion = lambda _state: {"expanded_graph_context": {}}
+    agent._node_reranker = lambda state: {
+        "reranked_evidence": [{"paper_id": "W1", "title": "Paper", "score": 1.0}],
+        "source_ids": {"W1"},
+        "retrieval": {
+            "agent_mode": "react",
+            "tool_calls": state.get("tool_calls", []),
+            "graph_result_count": len(state.get("graph_raw_results", [])),
+            "vector_hit_count": len(state.get("vector_raw_results", [])),
+            "reranked_papers": [{"paper_id": "W1", "title": "Paper", "score": 1.0}],
+        },
+    }
+    agent._node_evidence_grader = lambda state: {
+        "current_grade": EvidenceGrade(sufficient=True),
+        "attempt_history": [{"attempt": 1}],
+        "llm_usage": state.get("llm_usage", []),
+    }
+
+    def synthesis(state):
+        retrieval = dict(state["retrieval"])
+        retrieval["llm_usage"] = state.get("llm_usage", [])
+        return {"result": AgentResult("answer", retrieval)}
+
+    agent._node_synthesis = synthesis
+    agent._node_verify_claims = lambda state: {"result": state["result"]}
+    agent.app = agent._build_graph()
+    return agent
+
+
+def _invoke_react(agent):
+    return agent.app.invoke(
+        agent._initial_state(
+            "Find papers about retrieval",
+            None,
+            "gemini-3.8-flash",
+            0,
+            "react",
+        )
+    )
+
+
+def test_react_happy_path_search_details_finish(monkeypatch) -> None:
+    calls = [
+        _function_response(
+            "search_abstracts", {"query": "retrieval methods", "n_results": 5}
+        ),
+        _function_response("get_paper_details", {"paper_id": "W1"}),
+        _function_response("finish_search", {"reason": "Found a matching paper."}),
+    ]
+
+    def execute(name, _arguments):
+        if name == "search_abstracts":
+            return ToolResult(
+                {"papers": [{"id": "W1", "title": "Paper"}]},
+                [{"paper_id": "W1", "document": "Abstract", "metadata": {}}],
+                "vector",
+            )
+        if name == "get_paper_details":
+            return ToolResult(
+                {"papers": [{"id": "W1", "title": "Paper"}]},
+                [{"paper_id": "W1", "title": "Paper"}],
+                "graph",
+            )
+        return ToolResult({"finished": True}, [], "none")
+
+    state = _invoke_react(_react_agent(monkeypatch, calls, execute))
+
+    assert state["result"].answer == "answer"
+    assert [call["tool"] for call in state["result"].retrieval["tool_calls"]] == [
+        "search_abstracts",
+        "get_paper_details",
+        "finish_search",
+    ]
+    assert len(state["llm_usage"]) == 3
+    assert state["graph_raw_results"][0]["paper_id"] == "W1"
+    assert state["vector_raw_results"][0]["paper_id"] == "W1"
+
+
+def test_react_returns_invalid_argument_to_model_then_accepts_correction(
+    monkeypatch,
+) -> None:
+    responses = [
+        _function_response("search_abstracts", {"query": "", "n_results": 5}),
+        _function_response(
+            "search_abstracts", {"query": "retrieval", "n_results": 5}
+        ),
+        _function_response("finish_search", {"reason": "Search complete."}),
+    ]
+    generation_contents = []
+
+    agent = _react_agent(monkeypatch, [], None)
+    from papertrail.tools import registry
+
+    original_search = registry.vector_tool.search_papers
+
+    def search(query, n_results):
+        if not query.strip():
+            return original_search(query, n_results)
+        return [
+            {"paper_id": "W1", "document": "abstract", "metadata": {}}
+        ]
+
+    monkeypatch.setattr(registry.vector_tool, "search_papers", search)
+
+    def generate(_client, **kwargs):
+        generation_contents.append(kwargs["contents"])
+        return responses.pop(0)
+
+    monkeypatch.setattr(agent_module, "generate_content_with_retry", generate)
+    state = _invoke_react(agent)
+    tool_calls = state["result"].retrieval["tool_calls"]
+
+    assert "query must contain" in tool_calls[0]["error"]
+    returned_parts = generation_contents[1][-1].parts
+    assert "query must contain" in str(returned_parts[0].function_response.response)
+    assert tool_calls[1]["error"] is None
+
+
+def test_react_blocks_repeated_tool_arguments(monkeypatch) -> None:
+    responses = [
+        _function_response("search_abstracts", {"query": "same", "n_results": 3}),
+        _function_response("search_abstracts", {"query": "same", "n_results": 3}),
+        _function_response("finish_search", {"reason": "Done."}),
+    ]
+    executed = []
+
+    def execute(name, arguments):
+        executed.append((name, arguments))
+        if name == "finish_search":
+            return ToolResult({"finished": True}, [], "none")
+        return ToolResult(
+            {"papers": []},
+            [{"paper_id": "W1", "document": "abstract", "metadata": {}}],
+            "vector",
+        )
+
+    state = _invoke_react(_react_agent(monkeypatch, responses, execute))
+    tool_calls = state["result"].retrieval["tool_calls"]
+
+    assert len(executed) == 2
+    assert "Already searched" in tool_calls[1]["error"]
+
+
+def test_react_step_cap_stops_loop_and_keeps_gathered_results(monkeypatch) -> None:
+    responses = [
+        _function_response("search_abstracts", {"query": f"query {index}", "n_results": 3})
+        for index in range(agent_module.REACT_MAX_STEPS + 1)
+    ]
+    executed = []
+
+    def execute(_name, arguments):
+        executed.append(arguments["query"])
+        return ToolResult(
+            {"papers": [{"id": f"W{len(executed)}"}]},
+            [
+                {
+                    "paper_id": f"W{len(executed)}",
+                    "document": "abstract",
+                    "metadata": {},
+                }
+            ],
+            "vector",
+        )
+
+    state = _invoke_react(_react_agent(monkeypatch, responses, execute))
+
+    assert len(executed) == agent_module.REACT_MAX_STEPS
+    assert len(state["llm_usage"]) == agent_module.REACT_MAX_STEPS
+    assert len(state["vector_raw_results"]) == agent_module.REACT_MAX_STEPS
+
+
+def test_react_propagates_unreachable_tool_error(monkeypatch) -> None:
+    from papertrail.tools import registry
+
+    agent = _react_agent(
+        monkeypatch,
+        [_function_response("search_graph", {"terms": ["retrieval"]})],
+    )
+    monkeypatch.setattr(
+        registry.cypher_tool,
+        "search_papers",
+        lambda *_args: (_ for _ in ()).throw(
+            GraphUnavailableError("Neo4j is offline")
+        ),
+    )
+
+    with pytest.raises(GraphUnavailableError, match="Neo4j is offline"):
+        _invoke_react(agent)
 
 
 def test_claim_verification_can_be_disabled_by_configuration() -> None:

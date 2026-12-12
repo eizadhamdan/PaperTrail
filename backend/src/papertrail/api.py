@@ -67,8 +67,18 @@ class AttemptTrace(BaseModel):
     errors: list[dict[str, str]] = Field(default_factory=list)
 
 
+class ToolCallTrace(BaseModel):
+    step: int
+    tool: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    result_count: int = 0
+    duration_ms: float = 0
+    error: str | None = None
+
+
 class RetrievalTrace(BaseModel):
     request_id: str | None = None
+    agent_mode: Literal["router", "react"] = "router"
     route: str | None = None
     route_reason: str | None = None
     attempt: int = 1
@@ -81,6 +91,7 @@ class RetrievalTrace(BaseModel):
     fused_candidate_count: int = 0
     reranked_papers: list[dict[str, Any]] = Field(default_factory=list)
     errors: list[dict[str, str]] = Field(default_factory=list)
+    tool_calls: list[ToolCallTrace] = Field(default_factory=list)
     attempts: list[AttemptTrace] = Field(default_factory=list)
     grade: dict[str, Any] | None = None
     llm_usage: list[dict[str, Any]] = Field(default_factory=list)
@@ -104,6 +115,7 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     conversation_id: str = Field(min_length=1, max_length=64)
     model_id: str | None = Field(default=None, min_length=1, max_length=100)
+    agent_mode: Literal["router", "react"] | None = None
     retry: bool = False
 
     @field_validator("message")
@@ -272,8 +284,14 @@ def _run_chat(request: ChatRequest, model_id: str) -> ChatResponse:
     prepared = _prepare_chat(request)
     if prepared.cached_response is not None:
         return prepared.cached_response
+    mode_option = (
+        {"agent_mode": request.agent_mode} if request.agent_mode is not None else {}
+    )
     result: AgentResult = get_agent().run_with_evidence(
-        request.message, prepared.history, model_name=model_id
+        request.message,
+        prepared.history,
+        model_name=model_id,
+        **mode_option,
     )
     return _finish_chat(prepared, result)
 
@@ -409,15 +427,28 @@ def _stream_chat(
             return
 
         agent = get_agent()
+        mode_option = (
+            {"agent_mode": request.agent_mode}
+            if request.agent_mode is not None
+            else {}
+        )
         for item in agent.stream_with_evidence(
-            request.message, prepared.history, model_name=model_id
+            request.message,
+            prepared.history,
+            model_name=model_id,
+            **mode_option,
         ):
             if isinstance(item, tuple) and len(item) == 2 and item[0] == "result":
                 response = _finish_chat(prepared, item[1])
                 yield _sse_event("result", response.model_dump(mode="json"))
                 return
             else:
-                yield _sse_event("progress", item)
+                event_name = (
+                    "tool_call"
+                    if isinstance(item, dict) and item.get("type") == "tool_call"
+                    else "progress"
+                )
+                yield _sse_event(event_name, item)
         raise RuntimeError("The agent stream completed without a result.")
     except Exception as error:
         status, detail = _error_to_http(error)
