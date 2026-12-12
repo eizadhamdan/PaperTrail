@@ -149,6 +149,74 @@ def test_chat_endpoint_persists_messages_and_uses_stored_history(
     assert detail["messages"][1]["retrieval"]["graph_result_count"] == 1
 
 
+def test_chat_retry_reuses_saved_user_message(client: TestClient, monkeypatch) -> None:
+    class RetryAgent:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def run_with_evidence(
+            self,
+            message: str,
+            history: list[dict[str, str]],
+            model_name: str,
+        ) -> AgentResult:
+            self.calls.append((message, history, model_name))
+            if len(self.calls) == 1:
+                raise GraphUnavailableError("Neo4j is offline")
+            return AgentResult(
+                answer="A grounded answer.",
+                retrieval={
+                    "graph_queries": [],
+                    "graph_result_count": 0,
+                    "graph_records": [],
+                    "graph_results_truncated": False,
+                    "vector_hit_count": 0,
+                    "vector_sources": [],
+                },
+            )
+
+    agent = RetryAgent()
+    monkeypatch.setattr(api, "get_agent", lambda: agent)
+    conversation_id = client.post("/api/conversations").json()["id"]
+    request = {
+        "message": "Retry this question",
+        "conversation_id": conversation_id,
+    }
+
+    failed = client.post("/api/chat", json=request)
+    assert failed.status_code == 503
+
+    retried = client.post("/api/chat", json={**request, "retry": True})
+    assert retried.status_code == 200
+    assert agent.calls[0][1] == agent.calls[1][1] == []
+    assert [
+        message["role"]
+        for message in client.get(
+            f"/api/conversations/{conversation_id}"
+        ).json()["messages"]
+    ] == ["user", "assistant"]
+
+    repeated = client.post("/api/chat", json={**request, "retry": True})
+    assert repeated.status_code == 200
+    assert repeated.json()["assistant_message"]["content"] == "A grounded answer."
+    assert len(agent.calls) == 2
+
+
+def test_chat_retry_rejects_a_different_latest_message(client: TestClient) -> None:
+    conversation_id = client.post("/api/conversations").json()["id"]
+    chat_store.add_user_message(conversation_id, "A different unanswered question")
+    response = client.post(
+        "/api/chat",
+        json={
+            "message": "Not yet saved",
+            "conversation_id": conversation_id,
+            "retry": True,
+        },
+    )
+
+    assert response.status_code == 409
+
+
 def test_conversation_list_and_delete(client: TestClient) -> None:
     created = client.post("/api/conversations")
     conversation_id = created.json()["id"]
