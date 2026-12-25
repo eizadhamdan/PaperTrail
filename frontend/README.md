@@ -1,74 +1,215 @@
 # PaperTrail Frontend
 
-The frontend is a standalone React + TypeScript single-page application built with Vite. It presents the PaperTrail research agent as a chat workspace and communicates with the Python backend through HTTP; it does not connect directly to Gemini, Neo4j, or ChromaDB.
+The frontend is a React 19 + TypeScript single-page application built with Vite 7 and Tailwind CSS 4. It provides the chat workspace, document library, workflow and model selectors, watchlist, live connection status, and expandable retrieval evidence.
 
-For the repository architecture and GraphRAG concepts, see the [root README](../README.md). For backend installation, configuration, and endpoint details, see the [backend README](../backend/README.md).
+For backend setup and API details, see the [backend README](../backend/README.md). For the overall system, see the [root README](../README.md).
 
 ## Requirements
 
-- Node.js 20.19+ or 22.12+ (Node.js 24 is also supported by the current Vite release)
+- Node.js 20.19+, 22.12+, or 24+
 - npm
-- The FastAPI backend available at `http://127.0.0.1:8000` for chat functionality
+- The FastAPI backend
+- A modern desktop or mobile browser
 
 ## Install and Run
 
-From this folder:
+From `frontend/`:
 
-```bash
+```powershell
 npm ci
 npm run dev
 ```
 
-Open <http://localhost:5173>. The Vite development server proxies `/api` requests to `http://127.0.0.1:8000`; start the backend separately as described in the backend guide.
+Open `http://localhost:5173`. The Vite development server proxies `/api` to `http://127.0.0.1:8000`; the backend must be running separately.
 
-## API Configuration
+Production build and preview:
 
-For local development, the Vite proxy handles the API connection. For a separately hosted backend, create a frontend `.env.local` file and set:
-
-```dotenv
-VITE_API_URL=https://your-backend.example.com
-```
-
-Set the backend's `FRONTEND_ORIGIN` environment variable to the exact browser origin so FastAPI CORS allows the frontend. Do not put Gemini or Neo4j secrets in frontend environment variables; Vite variables are exposed to browser code.
-
-When prompted, sign in with the backend's `PAPERTRAIL_USERNAME` and `PAPERTRAIL_PASSWORD` values (both default to `admin`). Change the defaults in the project-root `.env` and restart the backend before exposing it beyond a trusted local environment.
-
-The frontend uses:
-
-- `GET /api/health` to show API availability and whether Neo4j is reachable.
-- `GET /api/models` to populate the model selector from the backend Gemini model catalog. The chosen model is saved in browser local storage and sent with each chat request.
-- `GET /api/conversations` and `GET /api/conversations/{id}` to list and load stored chats.
-- `POST /api/conversations` and `DELETE /api/conversations/{id}` to create and remove chats.
-- `POST /api/chat/stream` with `{ message, conversation_id }` to stream safe workflow progress and the completed answer; history is loaded by the backend from SQLite. `POST /api/chat` remains available as a non-streaming fallback.
-
-The health indicator distinguishes an unavailable backend from an unavailable knowledge graph. If Neo4j cannot be reached, the UI displays a warning and chat requests return an explicit error instead of generating an answer from vector results alone. Health checks do not verify Gemini credentials or ChromaDB readiness.
-
-Each saved assistant response includes an expandable **Retrieval evidence** section with each generated/fallback Cypher query and row count, rejected-query details, fallback search terms, returned graph rows, and vector-search paper IDs, titles, dates, and excerpts. Findings cite only IDs returned by those sources. This allows you to inspect what was retrieved; it does not by itself prove that a passage entails a generated claim, so verify important conclusions against the original papers.
-
-## Features and Data
-
-- Conversation list with create/delete controls
-- Gemini model selector populated by `backend/src/papertrail/gemini_models.json`
-- Prompt suggestions, multiline composer, live agent checklist, and loading/error states
-- Responsive layout for desktop and mobile
-- Recent turns loaded from backend SQLite for contextual follow-up questions
-- Conversation history persisted in the backend's local SQLite database
-
-All browser clients connected to one backend share its conversation database; the current application does not include user accounts or per-user isolation. Answer text is displayed only after its claims pass grounding checks. Stopping or closing the browser stops stream consumption, but does not cancel the agent or in-flight model calls on the backend.
-
-## Build
-
-```bash
+```powershell
 npm run build
 npm run preview
 ```
 
-The production bundle is written to `dist/`. `npm run build` runs the TypeScript project build and Vite production build.
+The production bundle is written to `dist/`.
+
+## API Configuration
+
+Local development needs no frontend environment file because Vite proxies `/api`.
+
+For a separately hosted backend, create `frontend/.env.local`:
+
+```dotenv
+VITE_API_URL=https://api.example.com
+```
+
+Set the backend `FRONTEND_ORIGIN` to the exact browser origin that serves this frontend. Vite variables are exposed to browser code; never place Gemini, Neo4j, or automation secrets in `VITE_*` variables.
+
+The UI is protected by the backend Basic credentials in `PAPERTRAIL_USERNAME` and `PAPERTRAIL_PASSWORD`. The default credentials are `admin` / `admin`; change them before exposing PaperTrail beyond a trusted local environment.
+
+---
+
+## Features
+
+### Chat workspace
+
+- Create, open, delete, and persist conversations
+- `Ctrl+K` / `Cmd+K` shortcut for a new conversation
+- Multiline, 4,000-character prompt composer
+- Prompt suggestions on the welcome screen
+- Markdown and GitHub-Flavored Markdown rendering
+- Pending-message and loading indicators
+- Retry and dismiss controls for failed messages
+- Stop/abort response waiting
+- Helpful/unhelpful feedback buttons
+- Responsive desktop, mobile, and collapsed-sidebar layouts
+
+Answer text is not streamed from the backend. The UI first receives workflow progress and then renders the completed, synthesized response.
+
+Stopping the browser stream stops waiting for events; it does not cancel the in-flight agent or Gemini request on the backend.
+
+### Workflow modes
+
+The composer provides:
+
+| Mode | UI behavior |
+| --- | --- |
+| Auto | Uses backend intent classification |
+| General | General model answer |
+| Research | Literature GraphRAG |
+| Documents | Searches the selected document workspace |
+| Data | Clarification for data analysis; dataset execution is not yet available |
+| Web | General mode with live-web limitations; live retrieval is not yet available |
+
+### Model selection
+
+The top bar contains:
+
+- **Select LLM** - loaded from `GET /api/models`
+- **Decision model** - `gemini-decision-1` or `gemini-decision-2`
+
+The selected answer model is persisted in browser local storage and sent with chat requests. The decision model controls automatic intent routing.
+
+### Research evidence
+
+Each assistant response includes an expandable **Retrieval evidence** panel:
+
+- Answer basis and task/workflow metadata
+- Selected graph/semantic/hybrid route
+- Graph and vector result counts
+- Retrieved paper IDs, titles, dates, and excerpts
+- Graph-expanded records
+- Rejected or retried queries
+- Evidence grades and missing facets
+- Reranked candidates
+- Tool calls, timing, errors, and model usage
+- Decision-model probabilities and fallback status
+- Citation IDs and claim verification status
+- One or more bounded retrieval attempts
+
+The evidence view supports source inspection but does not prove that an original paper supports every generated claim. The UI disclaimer advises checking important findings directly.
+
+### Document workspace
+
+The Documents view provides:
+
+- Default and custom workspace tabs
+- PDF, DOCX, TXT, and Markdown uploads
+- Upload progress state
+- Document title, format, status, and chunk count
+- Reindex/delete behavior exposed through backend APIs
+- Workspace selection for follow-up document questions
+
+Supported file types are `.pdf`, `.docx`, `.txt`, `.md`, and `.markdown`.
+
+When a document is uploaded, the frontend refreshes the document list. Processing continues in a FastAPI background task.
+
+### Watchlist
+
+The sidebar watchlist supports:
+
+- Add a topic of at least three characters
+- Remove a topic
+- Display up to 50 topics
+- Duplicate-topic and limit feedback
+- n8n digest integration through the backend
+
+The watchlist is shared with the automation database, not stored separately in the browser.
+
+### Connection and authentication
+
+The sidebar reports:
+
+- Backend availability
+- Neo4j/knowledge graph availability
+- API outages and degraded graph status
+
+When the backend returns `401`, the app opens a sign-in dialog and stores Basic credentials in browser local storage through the HTTP wrapper. On `503` graph errors, the UI reports that Neo4j is unavailable.
+
+---
+
+## API Communication
+
+The frontend uses:
+
+- `GET /api/health`
+- `GET /api/models`
+- `GET /api/conversations`
+- `POST /api/conversations`
+- `GET /api/conversations/{id}`
+- `DELETE /api/conversations/{id}`
+- `POST /api/chat/stream`
+- `POST /api/chat`
+- `GET /api/workspaces`
+- `POST/GET /api/documents`
+- `GET/DELETE /api/documents/{id}`
+- `GET/POST /api/watchlist`
+- `DELETE /api/watchlist/{id}`
+- `POST /api/feedback`
+
+The SSE client parses `text/event-stream` chunks and exposes:
+
+- `progress` node events
+- `tool_call` ReAct events
+- `result` final chat response
+- `error` streamed failures
+
+Conversation history is loaded by the backend; chat requests do not allow the browser to provide or overwrite server history.
+
+---
 
 ## Source Layout
 
-- `src/App.tsx`: chat workspace, conversation state, and user interactions.
-- `src/lib/api.ts`: typed fetch client for health and chat endpoints.
-- `src/main.tsx`: React application entry point.
-- `src/styles.css`: responsive visual system and component styling.
-- `vite.config.ts`: React plugin and local backend proxy.
+- `src/App.tsx` - views, auth dialog, and top-level state
+- `src/components/chat/` - composer, welcome screen, messages, progress, and mode selector
+- `src/components/evidence/` - decision trace and retrieval evidence
+- `src/components/layout/` - sidebar, top bar, about page, documents view
+- `src/components/sidebar/` - conversations, watchlist, and connection status
+- `src/components/ui/` - reusable banner and icon controls
+- `src/hooks/` - chat, conversations, models, decision model, and health state
+- `src/lib/api.ts` - typed API and SSE client
+- `src/lib/http.ts` - credential and fetch wrapper
+- `src/lib/watchlist.ts` - watchlist and feedback requests
+- `src/styles.css` - responsive visual system
+- `vite.config.ts` - React plugin and local API proxy
+
+---
+
+## Tests
+
+Run frontend tests:
+
+```powershell
+npm test
+```
+
+The current Node test suite validates SSE chunk parsing. The frontend should also be exercised with `npm run build`, the backend running, and browser-level interaction checks for chat, documents, watchlist, login, and evidence rendering.
+
+---
+
+## Build and Preview
+
+```powershell
+npm run build
+npm run preview
+```
+
+`npm run build` runs the TypeScript project build and Vite production build. Preview serves `dist/` through Vite.

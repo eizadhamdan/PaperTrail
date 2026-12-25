@@ -1,58 +1,27 @@
 # PaperTrail Backend
 
-The backend owns data ingestion utilities, graph/vector retrieval, the Gemini-powered research agent, and the HTTP API used by the React frontend. It is a Python 3.12 package under `src/papertrail/`.
+The backend is a Python 3.12 FastAPI service under `src/papertrail/`. It provides the LangGraph research agent, document ingestion, SQLite persistence, Neo4j/ChromaDB retrieval, authentication, and n8n automation APIs.
 
-For the overall architecture and the GraphRAG concepts used here, see the [repository guide](../README.md).
-
-## Components
-
-- `src/papertrail/api.py`: FastAPI application. It exposes conversation CRUD, chat, and health endpoints.
-- `src/papertrail/chat_store.py`: SQLite schema and persistence operations for conversations and ordered messages.
-- `src/papertrail/agent.py`: Selects either structured graph/semantic/hybrid routing or a bounded Gemini ReAct retrieval loop; both reuse fusion, reranking, evidence grading, synthesis, and optional claim verification.
-- `src/papertrail/graph_store.py`: Creates the Neo4j driver, imports graph triples, and executes Cypher.
-- `src/papertrail/vector_store.py`: Imports precomputed embeddings to ChromaDB and performs vector retrieval. The embedding model is cached for reuse within the process.
-- `src/papertrail/tools/`: Typed graph and vector retrieval contracts. Graph tools use fixed parameterized read queries and cap result sizes.
-- `src/papertrail/graph_extractor.py`: Builds author, category, and method relationships from paper JSON; Gemini can enrich the concepts.
-- `src/papertrail/embedding_generator.py`: Generates normalized abstract embeddings using SentenceTransformers.
-- `src/papertrail/arxiv_fetcher.py`: Colab-oriented collection/preprocessing script. It currently imports Google Colab utilities and is not a local command-line fetcher.
-- `src/papertrail/main.py`: Optional interactive CLI using the same agent as the HTTP API.
-- `tests/`: API, retrieval-order, citation-validation, and outage tests that do not need live Gemini or database services.
+For the system overview and UI setup, see the [root README](../README.md) and [frontend README](../frontend/README.md).
 
 ## Requirements
 
 - Python 3.12
-- A Gemini API key for chat and optional Gemini-based concept extraction
-- Neo4j running and populated with the expected graph schema
-- A populated ChromaDB collection named `arxiv_papers`
-- SQLite, included with Python, for persistent conversation history
+- Gemini API key
+- Neo4j for graph and hybrid research queries
+- Persistent ChromaDB storage for literature and document vectors
+- SQLite included with Python
 
-The project root `.env` is loaded by the backend configuration. Create or update it without committing secrets:
+Optional:
 
-```dotenv
-GEMINI_API_KEY=your-gemini-key
-NEO4J_URI=bolt://localhost:7687
-NEO4J_USERNAME=neo4j
-NEO4J_PASSWORD=your-neo4j-password
-CHROMA_PERSIST_DIR=./chroma_db
-EMBEDDING_MODEL_NAME=BAAI/bge-small-en-v1.5
-FRONTEND_ORIGIN=http://localhost:5173
-CHAT_HISTORY_DB=./data/chat_history.sqlite3
-PAPERTRAIL_VERIFY_CLAIMS=true
-PAPERTRAIL_USERNAME=admin
-PAPERTRAIL_PASSWORD=admin
-```
+- n8n for scheduled ingestion, digests, and Slack events
+- A GPU for faster local reranking and embeddings
 
-The frontend signs in with `PAPERTRAIL_USERNAME` and `PAPERTRAIL_PASSWORD`; both default to `admin` if unset. Change these values in the ignored project-root `.env` and restart the API for changes to take effect. Replace the default credentials before exposing PaperTrail beyond a trusted local environment. On the first API startup, PaperTrail securely generates any missing automation API key and webhook token and saves them in `.env`; existing non-empty values are preserved. Configure n8n with the generated automation key. Gemini and database credentials must still be obtained from their respective providers.
+## Install
 
-`CHROMA_PERSIST_DIR` is relative to the backend process working directory. The default `./chroma_db` points to this folder's local persistent store. That store is generated/local state and is ignored by Git.
+From the repository root:
 
-`CHAT_HISTORY_DB` defaults to `backend/data/chat_history.sqlite3`. Relative values are resolved from the backend package root. The database is created and migrated to the current schema when the API starts; its SQLite and WAL files are ignored by Git. This is a single-install store without user authentication, so all clients connected to the same backend share its conversations.
-
-## Install and Run
-
-From the repository root, open a terminal in `backend/`:
-
-```bash
+```powershell
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -60,90 +29,309 @@ python -m pip install -r requirements.txt
 python -m pip install -e .
 ```
 
-For the Colab-oriented paper collection script, install its optional dependency from `backend/`:
+For the Colab-oriented collection script:
 
-```bash
+```powershell
 python -m pip install -e ".[colab]"
 ```
 
-Start the API from `backend/`:
+---
 
-```bash
+## Environment Configuration
+
+Create or update the project-root `.env`. This file is ignored by Git.
+
+```dotenv
+# Gemini
+GEMINI_API_KEY=your-gemini-key
+GEMINI_DECISION_MODEL=gemini-decision-2
+GEMINI_DECISIONS_ENABLED=true
+GEMINI_DECISION_ROUTING_ENABLED=true
+PAPERTRAIL_DECISION_MIN_CONFIDENCE=0.65
+PAPERTRAIL_DECISION_YES_THRESHOLD=0.75
+PAPERTRAIL_DECISION_NO_THRESHOLD=0.25
+
+# Retrieval
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USERNAME=neo4j
+NEO4J_PASSWORD=your-neo4j-password
+CHROMA_PERSIST_DIR=./chroma_db
+EMBEDDING_MODEL_NAME=BAAI/bge-small-en-v1.5
+
+# Agent
+PAPERTRAIL_AGENT_MODE=router
+PAPERTRAIL_REACT_MODEL=
+PAPERTRAIL_VERIFY_CLAIMS=true
+
+# API/UI
+FRONTEND_ORIGIN=http://localhost:5173
+PAPERTRAIL_USERNAME=admin
+PAPERTRAIL_PASSWORD=change-this-password
+PAPERTRAIL_AUTH_DISABLED=false
+
+# SQLite
+CHAT_HISTORY_DB=./data/chat_history.sqlite3
+KNOWLEDGE_DB=./data/knowledge.sqlite3
+
+# Automation
+PAPERTRAIL_AUTOMATION_KEY=
+PAPERTRAIL_WEBHOOK_TOKEN=
+PAPERTRAIL_INGEST_MAX_PAPERS=100
+PAPERTRAIL_INGEST_MAX_LLM=25
+PAPERTRAIL_INGEST_MODEL=
+N8N_WEBHOOK_URL=
+```
+
+### Configuration notes
+
+- `CHROMA_PERSIST_DIR` is resolved relative to the backend working directory. The default is the backend-local `chroma_db/` directory.
+- `CHAT_HISTORY_DB` stores conversations and watchlist/feedback tables. Relative paths resolve under the backend package root.
+- `KNOWLEDGE_DB` stores workspaces, uploaded documents, and ingestion jobs.
+- Missing automation secrets are generated automatically on first startup and appended to the project `.env`.
+- Basic authentication defaults to `admin` / `admin` if credentials are unset. Always replace both values before network exposure.
+- `PAPERTRAIL_AUTH_DISABLED=true` disables UI authentication and chat rate limiting. It is intended only for isolated local/test use.
+- Gemini model IDs are cataloged in `src/papertrail/gemini_models.json`.
+
+---
+
+## Run
+
+From `backend/`:
+
+```powershell
 python -m uvicorn papertrail.api:app --reload
 ```
 
-The API listens at `http://127.0.0.1:8000` by default. Useful routes:
+The API is available at `http://127.0.0.1:8000`.
 
-- `GET /api/health` reports API process state and probes Neo4j. It returns `{"status":"ok","knowledge_graph_available":true}` when Neo4j is reachable, or `{"status":"degraded","knowledge_graph_available":false}` when it is not. It does not check Gemini or ChromaDB connectivity.
-- `GET /api/models` returns the Gemini models configured in `src/papertrail/gemini_models.json`. Set `default_model` and add `{ "id": "gemini-model-id", "display_name": "Name shown in the UI" }` entries to make models selectable in the frontend. Reload the frontend after editing the file.
-- `GET /api/conversations` lists saved conversations, newest first.
-- `POST /api/conversations` creates an empty conversation.
-- `GET /api/conversations/{id}` loads a conversation and its ordered messages.
-- `DELETE /api/conversations/{id}` deletes the conversation and its messages.
-- `POST /api/chat` accepts JSON such as `{"message":"Find papers about graph neural networks","conversation_id":"..."}` and returns the answer, retrieval trace, and stored user/assistant messages.
-- `POST /api/chat/stream` accepts the same JSON and streams progress events followed by the same response JSON as a `result` event. Failures after streaming begins are delivered as `error` events; pre-stream validation errors remain ordinary HTTP errors.
+Interactive CLI:
 
-Both chat endpoints also accept an optional `model_id`, which must match an entry in the model catalog, and `agent_mode` (`router` or `react`). When omitted, `PAPERTRAIL_AGENT_MODE` selects the mode and defaults to `router`. The selected model is used for planning, evidence grading, and synthesis; when enabled, it is also used for claim verification. ReAct uses a catalog flash model for its tool-selection loop when available; `PAPERTRAIL_REACT_MODEL` can select another catalog model. Router queries allow six model calls; ReAct allows ten overall, at most four tool-selection steps, three tool calls per step, and 30 seconds in the loop. Each Gemini call is retried up to three times for transient failures with exponential backoff.
-
-The stream reports progress only; grounded answer text is withheld until synthesis and claim validation finish. If a browser disconnects, the server continues running the agent to completion.
-
-Chat input is limited to 4,000 characters. The backend loads up to the latest 12 stored turns as synthesis context; the browser cannot supply or alter that history through the chat request.
-
-Router mode asks Gemini for a validated structured plan that selects graph, semantic, or hybrid retrieval and a supported graph-tool intent. ReAct mode asks Gemini to choose among fixed, read-only tools (`search_abstracts`, `search_graph`, author/paper lookup, and `finish_search`). It never executes model-generated Cypher. Both modes feed the same deterministic fusion and downstream evidence workflow. Graph expansion runs when graph results are available.
-
-After reranking, an evidence grader checks whether the retrieved papers address the question. Weak evidence may trigger one meaningfully different query; repeated queries and additional retries are stopped. If no citable evidence remains, the request returns HTTP `422`. If evidence is partial, synthesis must describe the missing facets. Every generated claim must cite retrieved paper IDs. Claim verification is enabled by default; set `PAPERTRAIL_VERIFY_CLAIMS=false` to disable it. When enabled and cited abstracts are available, a structured verifier removes unsupported or uncertain claims; if none can be verified, the saved answer is an explicit abstention. If one retriever fails during hybrid search, the agent continues with the other and records the failure; if the only selected backend is unavailable, the API returns HTTP `503`.
-
-The saved retrieval trace includes the selected mode and route, bounded per-attempt queries, tool-call arguments/results/timing/errors, retrieved IDs and scores, evidence grades, citation IDs, claim-verification outcomes, and model/token usage when reported by Gemini. Routine backend logs record request IDs, node durations, and result counts without logging full prompts or abstracts. The frontend exposes this trace in the “Retrieval evidence” panel. Gemini service outages return a retryable HTTP `503` with retrieval counts when available.
-
-The CLI can be run from the same `backend/` working directory:
-
-```bash
+```powershell
 python -m papertrail.main
 ```
 
+---
+
+## Core Components
+
+- `api.py` - FastAPI application, chat, conversation, workspace, document, model, health, and streaming routes
+- `agent.py` - LangGraph research and workflow routing engine
+- `decisions/` - Gemini intent classification and decision schemas
+- `graph_store.py` - Neo4j connection and graph import/query helpers
+- `vector_store.py` - ChromaDB paper index and embedding model
+- `tools/` - Fixed graph/vector tool registry and read-only graph search contracts
+- `chat_store.py` - Conversation and message SQLite persistence
+- `knowledge/` - Workspace and document SQLite/Chroma repository
+- `ingestion/` - PDF/DOCX/text parsing, chunking, embedding, and indexing
+- `automation/` - n8n paper ingestion, watchlists, digests, feedback, events, and API-key protection
+- `gemini.py` - Transient Gemini retry and token usage helpers
+- `gemini_models.json` - Frontend model catalog
+
+---
+
+## Agent Behavior
+
+### Workflow routing
+
+The agent supports manual and automatic workflows:
+
+- **General**: Gemini model knowledge
+- **Research**: graph/semantic/hybrid academic retrieval
+- **Documents**: workspace document chunk retrieval
+- **Data**: clarification because dataset execution is not implemented
+- **Web**: general mode with live-web limitations; live web retrieval is not implemented
+- **Auto**: Gemini intent classification plus heuristic fallback
+
+The decision model can classify task type, current-web need, workspace-source need, calculation need, complexity, and clarification need. The response trace identifies whether the decision model, heuristic fallback, or a manual mode was used.
+
+### Literature retrieval
+
+Router mode creates a validated plan:
+
+- `graph`, `semantic`, or `hybrid`
+- Graph intent: `search`, `author_papers`, or `paper_details`
+- A standalone semantic query
+- Graph terms or specific author/paper identifiers
+
+ReAct mode uses a fixed tool registry:
+
+- `search_abstracts`
+- `search_graph`
+- `author_papers`
+- `paper_details`
+- `finish_search`
+
+Model-generated Cypher is never executed. Graph tools run bounded parameterized read queries.
+
+For hybrid retrieval, graph and semantic operations run concurrently. Candidate lists are merged with Reciprocal Rank Fusion, graph neighborhoods are expanded conditionally, and `BAAI/bge-reranker-base` reranks the candidates.
+
+Evidence grading may trigger exactly one distinct rewritten query. The workflow stops repeated or unnecessary retries and returns an HTTP `422` when no citable evidence remains. Partial evidence is allowed, but synthesis must state missing facets.
+
+Every answer claim must cite retrieved paper IDs. Claims are then optionally verified against cited abstracts. Unsupported or uncertain claims are removed; an abstention is returned if none can be verified. Set `PAPERTRAIL_VERIFY_CLAIMS=false` to disable verification.
+
+### Document retrieval
+
+Document uploads are processed in the background:
+
+1. Save the original file.
+2. Detect PDF, DOCX, TXT, or Markdown.
+3. Extract text and page metadata.
+4. Split text into chunks.
+5. Embed chunks with the configured SentenceTransformer.
+6. Store vectors in the `knowledge_chunks` ChromaDB collection.
+7. Mark the document as indexed or failed.
+
+Document answers search the workspace by semantic similarity and cite chunk IDs as document evidence.
+
+---
+
+## Main API Routes
+
+Authentication is Basic for UI routes unless `PAPERTRAIL_AUTH_DISABLED=true`.
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| GET | `/api/health` | API and Neo4j availability |
+| GET | `/api/models` | Gemini model catalog |
+| GET/POST | `/api/conversations` | List or create conversations |
+| GET/DELETE | `/api/conversations/{id}` | Load or delete a conversation |
+| POST | `/api/chat` | Non-streaming chat |
+| POST | `/api/chat/stream` | SSE progress and final result |
+| GET/POST | `/api/workspaces` | List/create workspaces |
+| POST/GET | `/api/documents` | Upload or list documents |
+| GET | `/api/documents/{id}` | Document metadata |
+| POST | `/api/documents/{id}/reindex` | Requeue ingestion |
+| GET | `/api/jobs/{id}` | Ingestion job status |
+| GET/POST | `/api/watchlist` | List or add research topics |
+| DELETE | `/api/watchlist/{id}` | Remove a research topic |
+| POST | `/api/feedback` | Record answer feedback |
+
+`/api/chat` and `/api/chat/stream` accept:
+
+```json
+{
+  "message": "Which papers compare graph neural networks and transformers?",
+  "conversation_id": "conversation-id",
+  "model_id": "gemini-3.8-flash",
+  "decision_model_id": "gemini-decision-2",
+  "agent_mode": "router",
+  "mode": "research",
+  "workspace_id": "research",
+  "retry": false
+}
+```
+
+Chat text is limited to 4,000 characters. Router mode has a six logical model-call budget. ReAct mode allows ten model calls, four tool-selection steps, and three tool calls per step, with a 30-second tool loop. Gemini calls permit up to three transient retry attempts.
+
+The stream sends `progress`, `tool_call`, `result`, and `error` SSE events. An answer is withheld until synthesis and optional verification finish. Disconnecting the browser does not cancel the server-side agent.
+
+---
+
+## Automation API
+
+Automation routes require `X-API-Key: $PAPERTRAIL_AUTOMATION_KEY`.
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| GET | `/api/automation/ping` | Credential check |
+| POST | `/api/automation/ingest` | Ingest paper records into ChromaDB and Neo4j |
+| GET | `/api/automation/digest` | List unseen papers for active watchlist topics |
+| POST | `/api/automation/digest/ack` | Mark digest papers as seen |
+| GET | `/api/automation/topics` | List active topics |
+| POST | `/api/automation/ask` | One-shot grounded Q&A without chat persistence |
+
+Example automation ask request:
+
+```json
+{
+  "question": "What is retrieval-augmented generation?",
+  "model_id": "gemini-3.8-flash",
+  "agent_mode": "router"
+}
+```
+
+Paper ingestion supports up to 500 records per payload. The configured cost limit defaults to 25 Gemini concept-extraction calls. Chroma and Neo4j upserts are idempotent.
+
+Automation events are sent to `N8N_WEBHOOK_URL` when configured, with `X-PaperTrail-Token` set to `PAPERTRAIL_WEBHOOK_TOKEN`. See [n8n/README.md](../n8n/README.md).
+
+---
+
 ## Data Preparation
 
-Paper artifacts live in the repository-level `data/` directory. From `backend/`, graph triples can be imported with:
+Generated and downloaded data belongs under `../data/` or the configured persistent paths.
 
-```bash
+Graph triples:
+
+```powershell
 python -m papertrail.graph_store --import ../data/graph_triples.json
 ```
 
-To import precomputed vectors, provide the generated Parquet artifact:
+Precomputed paper vectors:
 
-```bash
+```powershell
 python -m papertrail.vector_store --import ../data/arxiv_vectors.parquet
 ```
 
-`arxiv_vectors.parquet` may need to be generated or downloaded separately; it is not guaranteed to be present in a checkout. `graph_extractor.py` can create triples from the raw paper JSON:
+Create triples from paper JSON:
 
-```bash
+```powershell
 python -m papertrail.graph_extractor --input ../data/raw_arxiv_papers.json --output ../data/graph_triples.json
 ```
 
-Embedding generation is intended for a compute host with SentenceTransformers and may use a GPU when available. The current collection script is Colab-oriented. Artifact schemas are described in [`data/README.md`](../data/README.md).
+Embedding generation is intended for a compute host with SentenceTransformers and a GPU if available. Artifact schemas are in [data/README.md](../data/README.md).
+
+---
+
+## Persistence
+
+Default stores:
+
+| Store | Default |
+| --- | --- |
+| Conversations | `backend/data/chat_history.sqlite3` |
+| Watchlist and feedback | Tables in `chat_history.sqlite3` |
+| Workspaces and documents | `backend/data/knowledge.sqlite3` |
+| Uploaded files | `backend/data/uploads/<workspace-id>/` |
+| Paper vectors | `CHROMA_PERSIST_DIR`, collection `arxiv_papers` |
+| Document vectors | `CHROMA_PERSIST_DIR`, collection `knowledge_chunks` |
+
+All SQLite databases and uploaded/generated files are local state and are ignored by Git.
+
+---
 
 ## Tests
 
-From `backend/`, with the project environment active:
+With the backend environment active:
 
-```bash
+```powershell
 python -m pytest tests -q
 ```
 
-These tests validate API persistence, route selection and tool boundaries, bounded retry decisions, citation validation, and unavailable-service behavior without calling Gemini or connecting to Neo4j/ChromaDB.
+The suite covers API persistence, authentication, agent routing, tool boundaries, bounded retries, citation and answer formatting, document knowledge, and unavailable-service behavior without requiring live Gemini/Neo4j/ChromaDB calls.
+
+Frontend SSE parsing is tested separately under `frontend/tests/`.
+
+---
 
 ## Retrieval Evaluation
 
-The labeled benchmark is in `evals/questions.json`; it covers graph, semantic, mixed, and unanswerable questions, with additional graph and unanswerable cases for mode comparison. Run each live evaluation explicitly from `backend/`:
+The benchmark is in `evals/questions.json`.
 
-```bash
+```powershell
 python -m evals.run_eval --live --mode router
 python -m evals.run_eval --live --mode react
 ```
 
-`--live` is required because the run calls Gemini and the configured local databases. By default, the reports are written to `evals/results/router.json` and `evals/results/react.json`. Each report includes aggregate and per-question-type retrieval recall@5, MRR@5, citation-ID validity, unanswerable abstention, average tool/model calls, latency percentiles, token usage when reported, per-question errors, and a hash of the raw-paper corpus. Claim entailment is reported as a separate manual-review metric and is not inferred from citation-ID validity. Review benchmark labels and facets before using scores as a release gate.
+`--live` is required because the evaluation calls Gemini and local databases. Reports default to `evals/results/router.json` and `evals/results/react.json`, including recall@5, MRR@5, citation validity, abstention behavior, call counts, latency, token usage, errors, and corpus hashes.
 
-## Deployment Note
+---
 
-Graph tools use fixed parameterized queries executed in Neo4j read transactions, with bounded result limits. Use a least-privilege Neo4j account before exposing this service to untrusted users or a public network. Claim verification is model-assisted and can be uncertain or wrong; verify important findings against the displayed excerpts and original papers.
+## Deployment and Security
+
+- Use a least-privilege Neo4j account.
+- Restrict Neo4j and ChromaDB ports to trusted processes.
+- Replace default UI credentials.
+- Keep Gemini, automation, and webhook secrets out of source control.
+- Set `FRONTEND_ORIGIN` to the exact frontend browser origin.
+- Require HTTPS and stronger authentication for internet-facing deployments.
+- Claim verification is model-assisted and should not replace source review.
