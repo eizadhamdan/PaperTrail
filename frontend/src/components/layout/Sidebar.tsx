@@ -3,6 +3,7 @@ import type { ConversationSummary } from "../../lib/api";
 import { ConnectionStatus } from "../sidebar/ConnectionStatus";
 import { ConversationList } from "../sidebar/ConversationList";
 import { IconButton } from "../ui/IconButton";
+import { Watchlist } from "../sidebar/Watchlist";
 
 type SidebarProps = {
   conversations: ConversationSummary[];
@@ -65,6 +66,7 @@ export function Sidebar({
         onOpen={onOpen}
         onDelete={onDelete}
       />
+      <Watchlist />
       <ConnectionStatus
         apiOnline={apiOnline}
         graphAvailable={graphAvailable}

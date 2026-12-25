@@ -15,6 +15,7 @@ type MessageListProps = {
   retryAvailable: boolean;
   onRetry: () => void;
   onDismissError: () => void;
+  conversationId: string | null;
 };
 
 export function MessageList({
@@ -26,6 +27,7 @@ export function MessageList({
   retryAvailable,
   onRetry,
   onDismissError,
+  conversationId,
 }: MessageListProps) {
   const answerStartRef = useRef<HTMLElement | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -57,6 +59,7 @@ export function MessageList({
         <MessageBubble
           key={message.id}
           message={message}
+          conversationId={conversationId}
           answerRef={
             message.role === "assistant" &&
             message.id === lastAssistantId

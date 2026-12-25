@@ -21,6 +21,7 @@ from .agent import (
     PaperTrailAgent,
 )
 from . import chat_store
+from .automation.router import automation_router, ui_router
 from .config import load_gemini_model_catalog
 from .graph_store import GraphQueryError, GraphUnavailableError, check_graph_connection
 from .tools.vector_tool import VectorStoreUnavailableError
@@ -178,6 +179,8 @@ app.add_middleware(
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Content-Type"],
 )
+app.include_router(automation_router)
+app.include_router(ui_router)
 
 
 @app.get("/api/health")

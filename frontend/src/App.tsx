@@ -205,6 +205,7 @@ function App() {
           ) : (
             <MessageList
               messages={chat.messages}
+              conversationId={conversations.activeId}
               isSending={chat.isSending}
               progress={chat.progress}
               isLoadingConversation={conversations.isLoadingConversation}

@@ -1,0 +1,87 @@
+{
+  "name": "PaperTrail - Event inbox",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "papertrail-events",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "name": "PaperTrail event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "papertrail-events",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "PaperTrail webhook token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const b = $json.body;\nlet text;\nif (b.event === 'feedback.negative') {\n  text = `Thumbs down\\nQ: ${b.data.question}\\nComment: ${b.data.comment || '-'}\\n\\nAdd this question to backend/evals/questions.json.`;\n} else if (b.event === 'answer.abstained') {\n  text = `PaperTrail abstained\\nQ: ${b.data.question}`;\n} else if (b.event === 'ingest.completed') {\n  text = `Ingest done: ${b.data.ingested} new, ${b.data.skipped_existing} already known.`;\n} else { text = `Event ${b.event}`; }\nreturn [{ json: { text } }];"
+      },
+      "name": "Format message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "channelId": "={{ $env.SLACK_CHANNEL_ID }}",
+        "text": "={{ $json.text }}",
+        "otherOptions": {}
+      },
+      "name": "Send Slack message",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        680,
+        300
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "",
+          "name": "Slack account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "PaperTrail event": {
+      "main": [
+        [
+          {
+            "node": "Format message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format message": {
+      "main": [
+        [
+          {
+            "node": "Send Slack message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
