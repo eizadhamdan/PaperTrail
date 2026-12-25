@@ -31,6 +31,8 @@ VITE_API_URL=https://your-backend.example.com
 
 Set the backend's `FRONTEND_ORIGIN` environment variable to the exact browser origin so FastAPI CORS allows the frontend. Do not put Gemini or Neo4j secrets in frontend environment variables; Vite variables are exposed to browser code.
 
+When prompted, sign in with the backend's `PAPERTRAIL_USERNAME` and `PAPERTRAIL_PASSWORD` values (both default to `admin`). Change the defaults in the project-root `.env` and restart the backend before exposing it beyond a trusted local environment.
+
 The frontend uses:
 
 - `GET /api/health` to show API availability and whether Neo4j is reachable.

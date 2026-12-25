@@ -15,9 +15,10 @@ import { AboutPage } from "./components/layout/AboutPage";
 import { DocumentsPage } from "./components/layout/DocumentsPage";
 import { useChat } from "./hooks/useChat";
 import { useConversations } from "./hooks/useConversations";
+import { useDecisionModel } from "./hooks/useDecisionModel";
 import { useHealth } from "./hooks/useHealth";
 import { useModels } from "./hooks/useModels";
-import { saveKey } from "./lib/http";
+import { saveCredentials } from "./lib/http";
 import type { WorkflowMode } from "./lib/api";
 import { PanelLeftOpen } from "lucide-react";
 
@@ -28,8 +29,9 @@ function App() {
   const [isMobile, setIsMobile] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [activeView, setActiveView] = useState<"chat" | "about" | "documents">("chat");
-  const [keyPromptOpen, setKeyPromptOpen] = useState(false);
-  const [keyInput, setKeyInput] = useState("");
+  const [loginPromptOpen, setLoginPromptOpen] = useState(false);
+  const [username, setUsername] = useState("admin");
+  const [password, setPassword] = useState("");
   const [selectedMode, setSelectedMode] = useState<WorkflowMode>("auto");
   const [selectedWorkspace, setSelectedWorkspace] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -43,6 +45,7 @@ function App() {
     health.setApiOnline(false);
   }, [health.setApiOnline]);
   const models = useModels(reportError);
+  const decisionModel = useDecisionModel();
   const conversations = useConversations({
     onError: reportError,
     onApiUnavailable: markApiUnavailable,
@@ -51,6 +54,7 @@ function App() {
     activeId: conversations.activeId,
     setActiveId: conversations.setActiveId,
     selectedModel: models.selectedModel,
+    selectedDecisionModel: decisionModel.selectedDecisionModel,
     selectedMode,
     selectedWorkspace,
     upsertConversation: conversations.upsertConversation,
@@ -72,10 +76,10 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const showKeyPrompt = () => setKeyPromptOpen(true);
-    window.addEventListener("papertrail:unauthorized", showKeyPrompt);
+    const showLoginPrompt = () => setLoginPromptOpen(true);
+    window.addEventListener("papertrail:unauthorized", showLoginPrompt);
     return () =>
-      window.removeEventListener("papertrail:unauthorized", showKeyPrompt);
+      window.removeEventListener("papertrail:unauthorized", showLoginPrompt);
   }, []);
 
   useEffect(() => {
@@ -187,12 +191,12 @@ function App() {
     chat.dismissFailed();
   }
 
-  function submitKey(event: FormEvent<HTMLFormElement>) {
+  function submitCredentials(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!keyInput.trim()) return;
-    saveKey(keyInput.trim());
-    setKeyPromptOpen(false);
-    setKeyInput("");
+    if (!username.trim() || !password) return;
+    saveCredentials(username.trim(), password);
+    setLoginPromptOpen(false);
+    setPassword("");
     window.location.reload();
   }
 
@@ -258,8 +262,10 @@ function App() {
           }
           models={models.models}
           selectedModel={models.selectedModel}
+          selectedDecisionModel={decisionModel.selectedDecisionModel}
           disabled={isBusy}
           onSelectModel={models.chooseModel}
+          onSelectDecisionModel={decisionModel.chooseDecisionModel}
           onOpenNavigation={() => setMobileNavOpen(true)}
         />
         {activeView === "about" ? (
@@ -366,20 +372,32 @@ function App() {
           </>
         )}
       </main>
-      {keyPromptOpen && (
+      {loginPromptOpen && (
         <div className="key-modal-backdrop" role="presentation">
-          <form className="key-modal" onSubmit={submitKey}>
-            <h2>Enter PaperTrail key</h2>
-            <p>Use the shared access key configured by this application.</p>
-            <input
-              type="password"
-              value={keyInput}
-              onChange={(event) => setKeyInput(event.target.value)}
-              placeholder="Access key"
-              autoFocus
-            />
-            <button type="submit" disabled={!keyInput.trim()}>
-              Continue
+          <form className="key-modal" onSubmit={submitCredentials}>
+            <h2>Sign in to PaperTrail</h2>
+            <p>Use the username and password configured in the backend .env.</p>
+            <label>
+              Username
+              <input
+                type="text"
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                autoComplete="username"
+                autoFocus
+              />
+            </label>
+            <label>
+              Password
+              <input
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                autoComplete="current-password"
+              />
+            </label>
+            <button type="submit" disabled={!username.trim() || !password}>
+              Sign in
             </button>
           </form>
         </div>

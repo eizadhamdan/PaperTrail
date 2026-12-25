@@ -14,6 +14,13 @@ export type WorkflowMode =
   | "data"
   | "web";
 
+export const DECISION_MODELS = [
+  { id: "gemini-decision-1", display_name: "Gemini Decision 1" },
+  { id: "gemini-decision-2", display_name: "Gemini Decision 2" },
+] as const;
+
+export type DecisionModelId = (typeof DECISION_MODELS)[number]["id"];
+
 export type VectorSource = {
   paper_id: string;
   title: string | null;
@@ -307,6 +314,7 @@ export async function sendChatMessage(
   agentMode?: "router" | "react",
   mode: WorkflowMode = "auto",
   workspaceId?: string,
+  decisionModelId?: DecisionModelId,
 ): Promise<ChatResponse> {
   const response = await apiFetch(`${apiBase}/api/chat`, {
     method: "POST",
@@ -318,6 +326,7 @@ export async function sendChatMessage(
       agent_mode: agentMode,
       mode,
       workspace_id: workspaceId,
+      decision_model_id: decisionModelId,
       retry,
     }),
   });
@@ -345,6 +354,7 @@ export async function streamChatMessage(
   agentMode?: "router" | "react",
   mode: WorkflowMode = "auto",
   workspaceId?: string,
+  decisionModelId?: DecisionModelId,
 ): Promise<ChatResponse> {
   const response = await apiFetch(`${apiBase}/api/chat/stream`, {
     method: "POST",
@@ -359,6 +369,7 @@ export async function streamChatMessage(
       agent_mode: agentMode,
       mode,
       workspace_id: workspaceId,
+      decision_model_id: decisionModelId,
       retry,
     }),
     signal,

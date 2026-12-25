@@ -18,6 +18,8 @@ from sentence_transformers import CrossEncoder
 from .config import (
     DEFAULT_AGENT_MODE,
     GEMINI_API_KEY,
+    GEMINI_DECISION_MODEL,
+    GEMINI_DECISION_MODELS,
     REACT_MODEL,
     VERIFY_CLAIMS,
     load_gemini_model_catalog,
@@ -140,6 +142,7 @@ class AgentResult:
 class PaperTrailState(TypedDict, total=False):
     user_query: str
     workspace_id: str | None
+    decision_model_id: str
     workflow_mode: Literal["auto", "general", "research", "documents", "data", "web"]
     task_type: str
     task_confidence: float
@@ -155,7 +158,9 @@ class PaperTrailState(TypedDict, total=False):
     model_name: str
     request_id: str
     agent_mode: Literal["router", "react"]
-    conversation_history: list[dict[str, str]]
+    conversation_history: list[dict[str, Any]]
+    focus_paper_id: str
+    focus_paper_title: str
     route: str
     route_reason: str
     graph_intent: str
@@ -254,6 +259,24 @@ REACT_MAX_STEPS = 4
 REACT_MAX_TOOL_CALLS_PER_STEP = 3
 REACT_WALL_CLOCK_LIMIT_SECONDS = 30
 
+SOURCE_ORDINALS = {
+    "first": 0,
+    "1st": 0,
+    "second": 1,
+    "2nd": 1,
+    "third": 2,
+    "3rd": 2,
+    "fourth": 3,
+    "4th": 3,
+    "fifth": 4,
+    "5th": 4,
+}
+SOURCE_ORDINAL_REFERENCE = re.compile(
+    r"\b(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th)"
+    r"\s+(?:paper|source|document|one)\b",
+    re.IGNORECASE,
+)
+
 REACT_SYSTEM_PROMPT = """
 You are PaperTrail's retrieval planner. Use the available fixed retrieval tools to
 find papers relevant to the user's research question. Use the smallest set of useful
@@ -280,6 +303,46 @@ def _fallback_terms(user_query: str) -> list[str]:
         if len(token) >= 3 and token not in STOP_WORDS
     ]
     return list(dict.fromkeys(terms))[:10]
+
+
+def _openalex_work_id(query: str) -> str | None:
+    match = re.search(r"(?<![A-Za-z0-9])W\d+(?![A-Za-z0-9])", query, re.IGNORECASE)
+    if not match:
+        return None
+    paper_id = match.group().upper()
+    return paper_id if OPENALEX_WORK_ID.fullmatch(paper_id) else None
+
+
+def _prior_source_reference(
+    query: str, history: list[dict[str, Any]]
+) -> dict[str, str] | None:
+    match = SOURCE_ORDINAL_REFERENCE.search(query)
+    if not match:
+        return None
+
+    previous_assistant = next(
+        (
+            turn
+            for turn in reversed(history)
+            if turn.get("role") == "assistant" and turn.get("retrieved_sources")
+        ),
+        None,
+    )
+    if previous_assistant is None:
+        return None
+
+    sources = previous_assistant.get("retrieved_sources", [])
+    index = SOURCE_ORDINALS[match.group(1).lower()]
+    if not isinstance(sources, list) or index >= len(sources):
+        return None
+    source = sources[index]
+    if not isinstance(source, dict):
+        return None
+    paper_id = str(source.get("paper_id") or "").strip()
+    if not paper_id:
+        return None
+    title = str(source.get("title") or "").strip()
+    return {"paper_id": paper_id, "title": title}
 
 
 def reciprocal_rank_fusion(
@@ -401,12 +464,19 @@ class PaperTrailAgent:
                 "complexity": 0.5,
                 "decision_probabilities": {},
                 "requires_clarification": manual_mode in {"documents", "data"},
+                "decision_model": state.get("decision_model_id"),
+                "decision_model_used": False,
+                "decision_status": "manual_mode",
             }
             workflow = workflow_map[manual_mode]
         else:
             decision = classify_intent(
                 query=state["user_query"],
-                history=state.get("conversation_history", []),
+                history=[
+                    {"role": turn["role"], "content": turn["content"]}
+                    for turn in state.get("conversation_history", [])
+                ],
+                decision_model=state.get("decision_model_id"),
             )
             task_type = decision["task_type"]
             query_text = state["user_query"].lower()
@@ -647,12 +717,43 @@ class PaperTrailAgent:
 
     def _node_contextualize(self, state: PaperTrailState) -> dict[str, Any]:
         original = state["user_query"]
+        history = state.get("conversation_history", [])
+        source_reference = _prior_source_reference(original, history)
+        if source_reference:
+            resolved_query = (
+                f"{original.strip()} "
+                f"(referenced paper ID {source_reference['paper_id']})"
+            )
+            logger.info(
+                "Resolved follow-up to a previously retrieved paper",
+                extra={
+                    "agent_request_id": state.get("request_id", ""),
+                    "agent_paper_id": source_reference["paper_id"],
+                },
+            )
+            return {
+                "standalone_query": resolved_query,
+                "active_query": resolved_query,
+                "focus_paper_id": source_reference["paper_id"],
+                "focus_paper_title": source_reference["title"],
+                "react_contents": [
+                    types.Content(
+                        role="user",
+                        parts=[types.Part.from_text(text=resolved_query)],
+                    )
+                ],
+            }
+
         turns = []
-        for turn in state["conversation_history"][-6:]:
+        for turn in history[-6:]:
             text = turn["content"]
             if len(text) > 3000:
                 text = text[:1500] + "\n...\n" + text[-1500:]
-            turns.append({"role": turn["role"], "content": text})
+            history_turn: dict[str, Any] = {"role": turn["role"], "content": text}
+            retrieved_sources = turn.get("retrieved_sources")
+            if retrieved_sources:
+                history_turn["retrieved_sources"] = retrieved_sources
+            turns.append(history_turn)
 
         prompt = f"""
         Rewrite the LATEST MESSAGE as a question that makes sense on its own.
@@ -1235,89 +1336,130 @@ class PaperTrailAgent:
 
     def _node_query_understanding(self, state: PaperTrailState) -> dict[str, Any]:
         query = state.get("active_query") or state["user_query"]
-        prompt = f"""
-        Choose the smallest suitable retrieval route for this research question.
-        Use graph for author/paper relationships and graph metadata; semantic for
-        abstract meaning; hybrid when both structural and abstract evidence matter.
-        Graph tools are fixed read-only tools. Do not generate Cypher.
-        Supported graph intents: search (short terms across title/authors/concepts/categories),
-        author_papers (exact author-name search), paper_details (exact paper ID).
-        For search, prefer short individual keywords over long phrases. Leave
-        irrelevant graph fields empty.
-
-        QUESTION: {query}
-        """
-        self._ensure_model_budget(state)
-        try:
-            response = generate_content_with_retry(
-                self.client,
-                model=state["model_name"],
-                contents=prompt,
-                config={
-                    "response_mime_type": "application/json",
-                    "response_schema": QueryPlan,
-                },
+        fallback_reasons: list[str] = []
+        response = None
+        focus_paper_id = state.get("focus_paper_id")
+        if focus_paper_id:
+            plan = QueryPlan(
+                mode="hybrid",
+                reason="Following up on a previously retrieved paper.",
+                semantic_query=state.get("focus_paper_title") or query,
+                graph_intent="paper_details",
+                graph_paper_id=focus_paper_id,
             )
-        except Exception as error:
-            raise ModelUnavailableError(
-                "Gemini is unavailable while planning retrieval."
-            ) from error
-        try:
-            plan = QueryPlan.model_validate_json(response.text)
-        except Exception as error:
-            raise GroundingValidationError(
-                "Gemini returned an invalid retrieval plan."
-            ) from error
+        else:
+            prompt = f"""
+            Choose the smallest suitable retrieval route for this research question.
+            Use graph for author/paper relationships and graph metadata; semantic for
+            abstract meaning; hybrid when both structural and abstract evidence matter.
+            Graph tools are fixed read-only tools. Do not generate Cypher.
+            Supported graph intents: search (short terms across title/authors/concepts/categories),
+            author_papers (exact author-name search), paper_details (exact paper ID).
+            For search, prefer short individual keywords over long phrases. Leave
+            irrelevant graph fields empty.
 
-        semantic_query = plan.semantic_query.strip()
-        if not semantic_query:
-            raise GroundingValidationError(
-                "The retrieval plan did not include a semantic query."
-            )
+            QUESTION: {query}
+            """
+            self._ensure_model_budget(state)
+            try:
+                response = generate_content_with_retry(
+                    self.client,
+                    model=state["model_name"],
+                    contents=prompt,
+                    config={
+                        "response_mime_type": "application/json",
+                        "response_schema": QueryPlan,
+                    },
+                )
+            except Exception as error:
+                raise ModelUnavailableError(
+                    "Gemini is unavailable while planning retrieval."
+                ) from error
+            try:
+                plan = QueryPlan.model_validate_json(response.text)
+            except Exception:
+                logger.warning(
+                    "Invalid retrieval plan; using query-based retrieval",
+                    extra={"agent_request_id": state.get("request_id", "")},
+                )
+                has_graph_cue = bool(GRAPH_ROUTING_CUE.search(query))
+                plan = QueryPlan(
+                    mode="hybrid" if has_graph_cue else "semantic",
+                    reason="The planner returned an invalid response.",
+                    semantic_query=query,
+                    graph_terms=_fallback_terms(query),
+                )
+                fallback_reasons.append(
+                    "The planner returned an invalid response; using query-based retrieval."
+                )
+
+        semantic_query = plan.semantic_query.strip() or query.strip()
         graph_terms = [
             term.strip().lower()
             for term in plan.graph_terms
             if term.strip()
         ][:10]
+        graph_intent = plan.graph_intent
+        graph_author = (plan.graph_author or "").strip()
+        graph_paper_id = plan.graph_paper_id or ""
         graph_requested = (
-            plan.graph_intent != "search" or bool(GRAPH_ROUTING_CUE.search(query))
+            graph_intent != "search" or bool(GRAPH_ROUTING_CUE.search(query))
         )
         route = (
             "hybrid"
             if plan.ambiguous or (plan.mode == "semantic" and graph_requested)
             else plan.mode
         )
-        if plan.ambiguous:
-            route_reason = f"Ambiguous request; using hybrid retrieval. {plan.reason}"
-        elif route != plan.mode:
-            route_reason = (
-                "The question asks about paper metadata or relationships; "
-                f"using hybrid retrieval. {plan.reason}"
-            )
-        else:
-            route_reason = plan.reason
         if route in {"graph", "hybrid"}:
-            if plan.graph_intent == "search":
+            if graph_intent == "paper_details":
+                explicit_paper_id = focus_paper_id or _openalex_work_id(query)
+                if explicit_paper_id:
+                    graph_paper_id = explicit_paper_id
+                else:
+                    graph_intent = "search"
+                    graph_paper_id = ""
+                    fallback_reasons.append(
+                        "No explicit paper ID was provided; using keyword search."
+                    )
+            if graph_intent == "author_papers" and (
+                not graph_author or graph_author.casefold() not in query.casefold()
+            ):
+                graph_intent = "search"
+                graph_author = ""
+                fallback_reasons.append(
+                    "No explicit author name was provided; using keyword search."
+                )
+            if graph_intent == "search":
                 graph_terms = list(
                     dict.fromkeys(
                         [*graph_terms[:5], *_fallback_terms(query)]
                     )
                 )[:10]
                 if not graph_terms:
-                    raise GroundingValidationError(
-                        "The graph retrieval plan did not include searchable terms."
+                    route = "semantic"
+                    fallback_reasons.append(
+                        "No usable graph search terms were found; using semantic retrieval."
                     )
-            if plan.graph_intent == "author_papers" and not plan.graph_author:
-                raise GroundingValidationError(
-                    "The author retrieval plan did not include an author name."
-                )
-            if plan.graph_intent == "paper_details" and not plan.graph_paper_id:
-                raise GroundingValidationError(
-                    "The paper-details plan did not include a paper ID."
-                )
+
+        if plan.ambiguous:
+            route_reason = (
+                f"Ambiguous request; using {route} retrieval. {plan.reason}"
+            )
+        elif route == "hybrid" and route != plan.mode:
+            route_reason = (
+                "The question asks about paper metadata or relationships; "
+                f"using hybrid retrieval. {plan.reason}"
+            )
+        elif route != plan.mode:
+            route_reason = f"Using {route} retrieval. {plan.reason}"
+        else:
+            route_reason = plan.reason
+        if fallback_reasons:
+            route_reason = f"{' '.join(fallback_reasons)} {route_reason}"
 
         usage = list(state.get("llm_usage", []))
-        usage.append(self._usage_record("planner", state["model_name"], response))
+        if response is not None:
+            usage.append(self._usage_record("planner", state["model_name"], response))
         logger.info(
             "Retrieval route selected",
             extra={
@@ -1329,10 +1471,10 @@ class PaperTrailAgent:
         return {
             "route": route,
             "route_reason": route_reason,
-            "graph_intent": plan.graph_intent,
+            "graph_intent": graph_intent,
             "graph_terms": graph_terms,
-            "graph_author": plan.graph_author or "",
-            "graph_paper_id": plan.graph_paper_id or "",
+            "graph_author": graph_author,
+            "graph_paper_id": graph_paper_id,
             "semantic_query": semantic_query,
             "graph_raw_results": [],
             "graph_query_attempts": [],
@@ -1441,6 +1583,9 @@ class PaperTrailAgent:
         ]
 
         fused_ids = reciprocal_rank_fusion(graph_ids, vector_ids, rrf_k=60, top_n=15)
+        focus_paper_id = state.get("focus_paper_id")
+        if focus_paper_id:
+            return {"fused_paper_ids": [focus_paper_id]}
         return {"fused_paper_ids": fused_ids}
 
     def _node_graph_expansion(self, state: PaperTrailState) -> dict[str, Any]:
@@ -1452,7 +1597,10 @@ class PaperTrailAgent:
                 state.get("route") == "hybrid"
                 or state.get("agent_mode") == "react"
             )
-            if not can_continue or not state.get("vector_raw_results"):
+            if not can_continue or (
+                not state.get("vector_raw_results")
+                and not state.get("focus_paper_id")
+            ):
                 raise
             errors = list(state.get("retrieval_errors", []))
             errors.append({"tool": "graph_expansion", "error": str(error)})
@@ -1530,6 +1678,8 @@ class PaperTrailAgent:
             title = graph_meta.get("title") or stored_meta.get("title") or ""
             concepts = ", ".join(graph_meta.get("concepts", []))
             abstract = vector_map.get(pid, "")
+            if state.get("focus_paper_id") and not abstract:
+                continue
 
             # Construct textual payload for the reranker model
             text_payload = (
@@ -1561,16 +1711,29 @@ class PaperTrailAgent:
 
         graph_records = state.get("graph_raw_results", [])
         vector_sources = []
-        for item in vector_raw:
-            metadata = item.get("metadata") or {}
-            vector_sources.append(
+        focus_paper_id = state.get("focus_paper_id")
+        if focus_paper_id:
+            vector_sources = [
                 {
-                    "paper_id": str(item["paper_id"]),
-                    "title": metadata.get("title"),
-                    "published": metadata.get("published"),
-                    "excerpt": str(item.get("document") or ""),
+                    "paper_id": item["paper_id"],
+                    "title": item["title"] or state.get("focus_paper_title"),
+                    "published": item.get("published"),
+                    "excerpt": item["abstract"],
                 }
-            )
+                for item in top_reranked
+            ]
+        else:
+            for item in vector_raw:
+                metadata = item.get("metadata") or {}
+                vector_sources.append(
+                    {
+                        "paper_id": str(item["paper_id"]),
+                        "title": metadata.get("title"),
+                        "published": metadata.get("published"),
+                        "excerpt": str(item.get("document") or ""),
+                    }
+                )
+        vector_hit_count = len(vector_sources) if focus_paper_id else len(vector_raw)
 
         retrieval_debug = {
             "request_id": state.get("request_id"),
@@ -1588,7 +1751,7 @@ class PaperTrailAgent:
             "graph_result_count": len(graph_records),
             "graph_records": graph_records[:20],
             "graph_results_truncated": len(graph_records) > 20,
-            "vector_hit_count": len(vector_raw),
+            "vector_hit_count": vector_hit_count,
             "vector_sources": vector_sources,
             "fused_candidate_count": len(fused_ids),
             "errors": retrieval_errors,
@@ -1695,6 +1858,8 @@ class PaperTrailAgent:
     @staticmethod
     def _next_after_grade(state: PaperTrailState) -> str:
         grade = state["current_grade"]
+        if state.get("focus_paper_id"):
+            return "synthesis" if grade.sufficient else "abstain"
         if grade.sufficient:
             return "synthesis"
         rewrite = (grade.rewritten_query or "").strip()
@@ -1762,7 +1927,15 @@ class PaperTrailAgent:
                 "No citable evidence was retrieved, so no answer can be synthesized."
             )
 
-        history_context = json.dumps(conversation_history[-12:], indent=2)
+        history_context = json.dumps(
+            [
+                {"role": turn["role"], "content": turn["content"]}
+                for turn in conversation_history[-12:]
+            ]
+            if not state.get("focus_paper_id")
+            else [],
+            indent=2,
+        )
 
         synthesis_prompt = f"""
         You are PaperTrail, an expert academic research assistant.
@@ -1984,12 +2157,13 @@ class PaperTrailAgent:
     def run_with_evidence(
         self,
         user_query: str,
-        conversation_history: list[dict[str, str]] | None = None,
+        conversation_history: list[dict[str, Any]] | None = None,
         model_name: str | None = None,
         max_retries: int = 1,
         agent_mode: Literal["router", "react"] | None = None,
         workflow_mode: Literal["auto", "general", "research", "documents", "data", "web"] = "auto",
         workspace_id: str | None = None,
+        decision_model_id: str | None = None,
     ) -> AgentResult:
         """Run the bounded retrieval workflow; at most one retry is supported."""
         final_state = self.app.invoke(
@@ -2001,6 +2175,7 @@ class PaperTrailAgent:
                 agent_mode,
                 workflow_mode,
                 workspace_id,
+                decision_model_id,
             )
         )
         return final_state["result"]
@@ -2008,12 +2183,13 @@ class PaperTrailAgent:
     def stream_with_evidence(
         self,
         user_query: str,
-        conversation_history: list[dict[str, str]] | None = None,
+        conversation_history: list[dict[str, Any]] | None = None,
         model_name: str | None = None,
         max_retries: int = 1,
         agent_mode: Literal["router", "react"] | None = None,
         workflow_mode: Literal["auto", "general", "research", "documents", "data", "web"] = "auto",
         workspace_id: str | None = None,
+        decision_model_id: str | None = None,
     ) -> Iterator[Any]:
         """Stream safe workflow progress, then return the grounded result."""
         final_state = None
@@ -2026,6 +2202,7 @@ class PaperTrailAgent:
                 agent_mode,
                 workflow_mode,
                 workspace_id,
+                decision_model_id,
             ),
             stream_mode=["custom", "values"],
         ):
@@ -2040,12 +2217,13 @@ class PaperTrailAgent:
     @staticmethod
     def _initial_state(
         user_query: str,
-        conversation_history: list[dict[str, str]] | None,
+        conversation_history: list[dict[str, Any]] | None,
         model_name: str | None,
         max_retries: int,
         agent_mode: Literal["router", "react"] | None = None,
         workflow_mode: Literal["auto", "general", "research", "documents", "data", "web"] = "auto",
         workspace_id: str | None = None,
+        decision_model_id: str | None = None,
     ) -> PaperTrailState:
         normalized_query = user_query.strip()
         if not normalized_query or len(normalized_query) > 4_000:
@@ -2061,12 +2239,17 @@ class PaperTrailAgent:
             )
         if workflow_mode not in {"auto", "general", "research", "documents", "data", "web"}:
             raise ValueError("workflow_mode is invalid.")
+        if decision_model_id is None:
+            decision_model_id = GEMINI_DECISION_MODEL
+        if decision_model_id not in GEMINI_DECISION_MODELS:
+            raise ValueError("decision_model_id is invalid.")
         if model_name is None:
             model_name = load_gemini_model_catalog()["default_model"]
         initial_state: PaperTrailState = {
             "user_query": normalized_query,
             "workflow_mode": workflow_mode,
             "workspace_id": workspace_id,
+            "decision_model_id": decision_model_id,
             "standalone_query": normalized_query,
             "active_query": normalized_query,
             "model_name": model_name,
@@ -2095,7 +2278,7 @@ class PaperTrailAgent:
     def run(
         self,
         user_query: str,
-        conversation_history: list[dict[str, str]] | None = None,
+        conversation_history: list[dict[str, Any]] | None = None,
         model_name: str | None = None,
     ) -> str:
         """Backwards compatible string output wrapper."""

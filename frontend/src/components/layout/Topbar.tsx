@@ -1,13 +1,19 @@
 import { ChevronDown, Menu, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { GeminiModel } from "../../lib/api";
+import {
+  DECISION_MODELS,
+  type DecisionModelId,
+  type GeminiModel,
+} from "../../lib/api";
 
 type TopbarProps = {
   title: string;
   models: GeminiModel[];
   selectedModel: string;
+  selectedDecisionModel: DecisionModelId;
   disabled: boolean;
   onSelectModel: (modelId: string) => void;
+  onSelectDecisionModel: (modelId: DecisionModelId) => void;
   onOpenNavigation: () => void;
 };
 
@@ -15,8 +21,10 @@ export function Topbar({
   title,
   models,
   selectedModel,
+  selectedDecisionModel,
   disabled,
   onSelectModel,
+  onSelectDecisionModel,
   onOpenNavigation,
 }: TopbarProps) {
   const [isModelMenuOpen, setIsModelMenuOpen] = useState(false);
@@ -190,6 +198,27 @@ export function Topbar({
             ))}
           </div>
         </div>
+        <label className="decision-model-wrap">
+          <span className="model-select-label">DECISION MODEL</span>
+          <select
+            aria-label="Select Gemini decision model"
+            className="decision-model-select"
+            value={selectedDecisionModel}
+            disabled={disabled}
+            onChange={(event) => {
+              const model = DECISION_MODELS.find(
+                ({ id }) => id === event.target.value,
+              );
+              if (model) onSelectDecisionModel(model.id);
+            }}
+          >
+            {DECISION_MODELS.map((model) => (
+              <option key={model.id} value={model.id}>
+                {model.display_name}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
     </header>
   );

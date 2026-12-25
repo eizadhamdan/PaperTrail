@@ -140,3 +140,70 @@
   font-size: 13px;
   line-height: 1.6;
 }
+
+.decision-trace {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid #dfe7dd;
+  border-radius: 9px;
+  background: #f7f9f4;
+}
+
+.decision-trace-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.decision-trace-heading h4,
+.decision-probability-group h5 {
+  margin: 0;
+  color: #34483a;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.decision-status {
+  color: #7a6340;
+  font-size: 11px;
+  text-align: right;
+}
+
+.decision-status.is-used {
+  color: #3b6a48;
+}
+
+.decision-probability-group {
+  display: grid;
+  gap: 5px;
+}
+
+.decision-probability {
+  display: grid;
+  gap: 3px;
+}
+
+.decision-probability-label {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: #56665a;
+  font-size: 11px;
+  text-transform: capitalize;
+}
+
+.decision-probability-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e4e9e1;
+}
+
+.decision-probability-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #64866b;
+}

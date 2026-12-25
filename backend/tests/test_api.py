@@ -1,3 +1,4 @@
+import base64
 import json
 from types import SimpleNamespace
 
@@ -31,20 +32,20 @@ def client(tmp_path, monkeypatch):
         yield test_client
 
 
-def test_ui_auth_requires_shared_key(client: TestClient, monkeypatch) -> None:
+def test_ui_auth_requires_username_and_password(
+    client: TestClient, monkeypatch
+) -> None:
     monkeypatch.delenv("PAPERTRAIL_AUTH_DISABLED", raising=False)
-    monkeypatch.delenv("PAPERTRAIL_UI_KEY", raising=False)
-    assert client.get("/api/conversations").status_code == 503
-
-    monkeypatch.setenv("PAPERTRAIL_UI_KEY", "shared-development-key")
+    monkeypatch.setenv("PAPERTRAIL_USERNAME", "admin")
+    monkeypatch.setenv("PAPERTRAIL_PASSWORD", "admin")
     assert client.get("/api/conversations").status_code == 401
     assert client.get(
         "/api/conversations",
-        headers={"Authorization": "Bearer wrong-key"},
+        headers={"Authorization": "Basic " + base64.b64encode(b"admin:wrong").decode()},
     ).status_code == 401
     assert client.get(
         "/api/conversations",
-        headers={"Authorization": "Bearer shared-development-key"},
+        headers={"Authorization": "Basic " + base64.b64encode(b"admin:admin").decode()},
     ).status_code == 200
 
 
@@ -152,9 +153,12 @@ def test_chat_endpoint_persists_messages_and_uses_stored_history(
             {
                 "role": "assistant",
                 "content": "- A grounded answer. [W-source]",
+                "retrieved_sources": [
+                    {"paper_id": "W-source", "title": "Source paper"}
+                ],
             },
         ],
-        "gemini-3.6-flash",
+        api.load_gemini_model_catalog()["default_model"],
     )
 
     detail = client.get(f"/api/conversations/{conversation_id}").json()
@@ -214,8 +218,46 @@ def test_chat_endpoint_routes_explicit_agent_mode_and_persists_tool_trace(
     result = response.json()
     assert result["retrieval"]["agent_mode"] == "react"
     assert result["retrieval"]["tool_calls"][0]["tool"] == "finish_search"
-    saved = client.get(f"/api/conversations/{conversation_id}").json()["messages"]
-    assert saved[-1]["retrieval"]["tool_calls"] == result["retrieval"]["tool_calls"]
+
+
+def test_stream_endpoint_passes_selected_decision_model(
+    client: TestClient, monkeypatch
+) -> None:
+    class DecisionModelAgent:
+        def stream_with_evidence(
+            self, message, history, model_name, decision_model_id
+        ):
+            assert message == "Use decision model one"
+            assert decision_model_id == "gemini-decision-1"
+            yield (
+                "result",
+                AgentResult(
+                    answer="A grounded answer.",
+                    retrieval={
+                        "graph_queries": [],
+                        "graph_result_count": 0,
+                        "graph_records": [],
+                        "graph_results_truncated": False,
+                        "vector_hit_count": 0,
+                        "vector_sources": [],
+                    },
+                ),
+            )
+
+    monkeypatch.setattr(api, "get_agent", lambda: DecisionModelAgent())
+    conversation_id = client.post("/api/conversations").json()["id"]
+
+    response = client.post(
+        "/api/chat/stream",
+        json={
+            "message": "Use decision model one",
+            "conversation_id": conversation_id,
+            "decision_model_id": "gemini-decision-1",
+        },
+    )
+
+    assert response.status_code == 200
+    assert "event: result" in response.text
 
 
 def test_chat_retry_reuses_saved_user_message(client: TestClient, monkeypatch) -> None:

@@ -3,6 +3,8 @@ import re
 
 from papertrail.config import (
     GEMINI_API_KEY,
+    GEMINI_DECISION_MODEL,
+    GEMINI_DECISION_MODELS,
     GEMINI_DECISION_ROUTING_ENABLED,
     GEMINI_DECISIONS_ENABLED,
     PAPERTRAIL_DECISION_MIN_CONFIDENCE,
@@ -38,7 +40,7 @@ def _interpret_boolean(answer: object) -> tuple[bool | None, float]:
     return None, confidence
 
 
-def _fallback(query: str) -> dict:
+def _fallback(query: str, decision_model: str, status: str = "fallback") -> dict:
     text = query.lower()
     if re.search(
         r"\b(paper|papers|author|literature|research|retrieval|generation|study|studies|graph|citation)\b",
@@ -65,15 +67,29 @@ def _fallback(query: str) -> dict:
         "complexity": 0.5,
         "decision_probabilities": {},
         "requires_clarification": False,
+        "decision_model": decision_model,
+        "decision_model_used": False,
+        "decision_status": status,
     }
 
 
-def classify_intent(query: str, history: list[dict[str, str]] | None = None) -> dict:
-    if not GEMINI_DECISIONS_ENABLED or not GEMINI_DECISION_ROUTING_ENABLED or not GEMINI_API_KEY:
-        return _fallback(query)
+def classify_intent(
+    query: str,
+    history: list[dict[str, str]] | None = None,
+    decision_model: str | None = None,
+) -> dict:
+    selected_model = decision_model or GEMINI_DECISION_MODEL
+    if selected_model not in GEMINI_DECISION_MODELS:
+        raise ValueError(f"Unsupported Gemini decision model: {selected_model}")
+    if not GEMINI_DECISIONS_ENABLED:
+        return _fallback(query, selected_model, "disabled")
+    if not GEMINI_DECISION_ROUTING_ENABLED:
+        return _fallback(query, selected_model, "routing_disabled")
+    if not GEMINI_API_KEY:
+        return _fallback(query, selected_model, "no_api_key")
 
     try:
-        response = get_decision_client().decide(
+        response = get_decision_client(selected_model).decide(
             payload={"query": query, "recent_conversation": (history or [])[-4:]},
             questions=QUESTIONS,
         )
@@ -123,8 +139,15 @@ def classify_intent(query: str, history: list[dict[str, str]] | None = None) -> 
             complexity=complexity_score,
             decision_probabilities=probabilities,
             requires_clarification=requires_clarification,
+            decision_model=selected_model,
+            decision_model_used=True,
+            decision_status="used",
         )
         return result.model_dump()
     except Exception as error:
-        logger.warning("Gemini Decision 2 unavailable; falling back safely: %s", error)
-        return _fallback(query)
+        logger.warning(
+            "Gemini decision model %s unavailable; using heuristic fallback: %s",
+            selected_model,
+            error,
+        )
+        return _fallback(query, selected_model)

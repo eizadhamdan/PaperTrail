@@ -5,6 +5,7 @@ import {
   streamChatMessage,
   type AgentProgressEvent,
   type ConversationSummary,
+  type DecisionModelId,
   type StoredMessage,
   type WorkflowMode,
 } from "../lib/api";
@@ -14,6 +15,7 @@ type UseChatOptions = {
   activeId: string | null;
   setActiveId: (id: string | null) => void;
   selectedModel: string;
+  selectedDecisionModel: DecisionModelId;
   selectedMode: WorkflowMode;
   selectedWorkspace: string | null;
   upsertConversation: (conversation: ConversationSummary) => void;
@@ -31,6 +33,7 @@ export function useChat({
   activeId,
   setActiveId,
   selectedModel,
+  selectedDecisionModel,
   selectedMode,
   selectedWorkspace,
   upsertConversation,
@@ -123,6 +126,7 @@ export function useChat({
         undefined,
         selectedMode,
         selectedWorkspace ?? undefined,
+        selectedDecisionModel,
       );
       upsertConversation(response.conversation);
       setMessages((current) => [

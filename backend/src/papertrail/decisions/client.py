@@ -7,12 +7,12 @@ from papertrail.config import GEMINI_API_KEY, GEMINI_DECISION_MODEL
 
 
 class GeminiDecisionClient:
-    def __init__(self) -> None:
+    def __init__(self, model: str | None = None) -> None:
         self.client = genai.Client(
             api_key=GEMINI_API_KEY,
             http_options={"api_version": "v1beta"},
         )
-        self.model = GEMINI_DECISION_MODEL
+        self.model = model or GEMINI_DECISION_MODEL
 
     def decide(self, payload: dict, questions: dict):
         return self.client.decisions.create(
@@ -22,6 +22,6 @@ class GeminiDecisionClient:
         )
 
 
-@lru_cache(maxsize=1)
-def get_decision_client() -> GeminiDecisionClient:
-    return GeminiDecisionClient()
+@lru_cache(maxsize=2)
+def get_decision_client(model: str | None = None) -> GeminiDecisionClient:
+    return GeminiDecisionClient(model)

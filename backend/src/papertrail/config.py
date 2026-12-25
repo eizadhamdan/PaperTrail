@@ -1,16 +1,54 @@
 # Configuration & environment variables
 import json
 import os
+import secrets
 from pathlib import Path
 from typing import TypedDict
 
 from dotenv import load_dotenv
 
-# Load environment variables from .env file
-load_dotenv()
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+ENV_FILE = PROJECT_ROOT / ".env"
+APP_SECRET_KEYS = (
+    "PAPERTRAIL_AUTOMATION_KEY",
+    "PAPERTRAIL_WEBHOOK_TOKEN",
+)
+
+load_dotenv(ENV_FILE)
+
+
+def ensure_app_keys(env_file: Path = ENV_FILE) -> bool:
+    """Generate and persist missing PaperTrail-owned secrets."""
+    load_dotenv(env_file, override=False)
+    generated = {
+        name: secrets.token_urlsafe(32)
+        for name in APP_SECRET_KEYS
+        if not os.getenv(name, "").strip()
+    }
+    if not generated:
+        return False
+
+    existing = env_file.read_text(encoding="utf-8") if env_file.exists() else ""
+    descriptor = os.open(
+        env_file,
+        os.O_CREAT | os.O_APPEND | os.O_WRONLY,
+        0o600,
+    )
+    with os.fdopen(descriptor, "a", encoding="utf-8") as env:
+        if existing and not existing.endswith(("\n", "\r")):
+            env.write("\n")
+        for name, value in generated.items():
+            env.write(f"{name}={value}\n")
+
+    if os.name != "nt":
+        os.chmod(env_file, 0o600)
+    os.environ.update(generated)
+    return True
+
 
 GEMINI_MODELS_FILE = Path(__file__).with_name("gemini_models.json")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_DECISION_MODELS = ("gemini-decision-1", "gemini-decision-2")
 GEMINI_DECISION_MODEL = os.getenv("GEMINI_DECISION_MODEL", "gemini-decision-2")
 GEMINI_DECISIONS_ENABLED = os.getenv("GEMINI_DECISIONS_ENABLED", "true").strip().lower() in {
     "1",

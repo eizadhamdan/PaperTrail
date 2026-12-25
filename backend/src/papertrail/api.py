@@ -25,8 +25,8 @@ from .agent import (
 )
 from . import chat_store
 from .automation.router import automation_router, ui_router
-from .auth import limit_chat, require_ui_key
-from .config import load_gemini_model_catalog
+from .auth import limit_chat, require_ui_credentials
+from .config import ensure_app_keys, load_gemini_model_catalog
 from .graph_store import GraphQueryError, GraphUnavailableError, check_graph_connection
 from .tools.vector_tool import VectorStoreUnavailableError
 from .knowledge.repository import KnowledgeRepository
@@ -128,6 +128,7 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     conversation_id: str = Field(min_length=1, max_length=64)
     model_id: str | None = Field(default=None, min_length=1, max_length=100)
+    decision_model_id: Literal["gemini-decision-1", "gemini-decision-2"] | None = None
     agent_mode: Literal["router", "react"] | None = None
     mode: Literal["auto", "general", "research", "documents", "data", "web"] = "auto"
     workspace_id: str | None = Field(default=None, max_length=128)
@@ -184,6 +185,8 @@ async def lifespan(_: FastAPI):
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    if ensure_app_keys():
+        logger.info("Generated missing application keys in the project .env file")
     chat_store.initialize_database()
     repository = get_knowledge_repository()
     repository.initialize()
@@ -191,7 +194,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-AUTH = [Depends(require_ui_key)]
+AUTH = [Depends(require_ui_credentials)]
 
 app = FastAPI(
     title="PaperTrail API",
@@ -457,6 +460,11 @@ def _run_chat(request: ChatRequest, model_id: str) -> ChatResponse:
         if request.workspace_id is not None
         else {}
     )
+    decision_model_option = (
+        {"decision_model_id": request.decision_model_id}
+        if request.decision_model_id is not None
+        else {}
+    )
     result: AgentResult = get_agent().run_with_evidence(
         request.message,
         prepared.history,
@@ -464,6 +472,7 @@ def _run_chat(request: ChatRequest, model_id: str) -> ChatResponse:
         **mode_option,
         **workflow_option,
         **workspace_option,
+        **decision_model_option,
     )
     return _finish_chat(prepared, result)
 
@@ -616,6 +625,11 @@ def _stream_chat(
             if request.workspace_id is not None
             else {}
         )
+        decision_model_option = (
+            {"decision_model_id": request.decision_model_id}
+            if request.decision_model_id is not None
+            else {}
+        )
         for item in agent.stream_with_evidence(
             request.message,
             prepared.history,
@@ -623,6 +637,7 @@ def _stream_chat(
             **mode_option,
             **workflow_option,
             **workspace_option,
+            **decision_model_option,
         ):
             if isinstance(item, tuple) and len(item) == 2 and item[0] == "result":
                 response = _finish_chat(prepared, item[1])

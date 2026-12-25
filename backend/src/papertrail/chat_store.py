@@ -5,7 +5,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 DATABASE_PATH = Path(
@@ -140,6 +140,33 @@ def get_conversation(conversation_id: str) -> dict | None:
     return {**dict(conversation), "messages": stored_messages}
 
 
+def _history_turn(row: sqlite3.Row) -> dict[str, Any]:
+    turn: dict[str, Any] = {"role": row["role"], "content": row["content"]}
+    retrieval_json = row["retrieval_json"]
+    if row["role"] != "assistant" or not retrieval_json:
+        return turn
+
+    retrieval = json.loads(retrieval_json)
+    if not isinstance(retrieval, dict):
+        return turn
+    sources = retrieval.get("vector_sources") or retrieval.get("reranked_papers") or []
+    retrieved_sources = []
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        paper_id = str(source.get("paper_id") or "").strip()
+        if not paper_id:
+            continue
+        item = {"paper_id": paper_id}
+        title = str(source.get("title") or "").strip()
+        if title:
+            item["title"] = title
+        retrieved_sources.append(item)
+    if retrieved_sources:
+        turn["retrieved_sources"] = retrieved_sources
+    return turn
+
+
 def add_user_message(
     conversation_id: str, content: str
 ) -> tuple[dict, dict, list[dict]] | None:
@@ -154,7 +181,7 @@ def add_user_message(
 
         previous_messages = connection.execute(
             """
-            SELECT role, content
+            SELECT role, content, retrieval_json
             FROM messages
             WHERE conversation_id = ?
             ORDER BY id DESC
@@ -162,10 +189,7 @@ def add_user_message(
             """,
             (conversation_id,),
         ).fetchall()
-        history = [
-            {"role": row["role"], "content": row["content"]}
-            for row in reversed(previous_messages)
-        ]
+        history = [_history_turn(row) for row in reversed(previous_messages)]
         title = conversation["title"]
         if not previous_messages:
             title = content[:64]
@@ -263,10 +287,7 @@ def retry_user_message(
         history = []
     else:
         preceding_rows = reversed(rows[1:13])
-        history = [
-            {"role": row["role"], "content": row["content"]}
-            for row in preceding_rows
-        ]
+        history = [_history_turn(row) for row in preceding_rows]
         assistant_message = None
 
     return dict(conversation), user_message, history, assistant_message

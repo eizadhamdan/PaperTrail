@@ -11,7 +11,6 @@ from papertrail.agent import (
     ClaimVerificationResponse,
     EvidenceGrade,
     GroundedClaim,
-    GroundingValidationError,
     PaperTrailAgent,
     QueryPlan,
 )
@@ -58,6 +57,182 @@ def test_contextualize_fallback_keeps_original(monkeypatch):
     )
     update = agent._node_contextualize(state)
     assert update["active_query"] == "What methods do they use?"
+
+
+def test_contextualize_resolves_ordinal_to_prior_retrieved_source(monkeypatch):
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: pytest.fail(
+            "explicit source references should resolve without another model call"
+        ),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+    state = PaperTrailAgent._initial_state(
+        "Okay, for the first paper give me more details about it",
+        [
+            {
+                "role": "assistant",
+                "content": "Here are the retrieved papers.",
+                "retrieved_sources": [
+                    {
+                        "paper_id": "W123",
+                        "title": "A Survey on RAG Meeting LLMs",
+                    },
+                    {"paper_id": "W456", "title": "A different paper"},
+                ],
+            }
+        ],
+        "test-model",
+        1,
+        "router",
+    )
+
+    update = agent._node_contextualize(state)
+
+    assert update["focus_paper_id"] == "W123"
+    assert update["focus_paper_title"] == "A Survey on RAG Meeting LLMs"
+    assert "referenced paper ID W123" in update["active_query"]
+
+
+def test_focused_paper_skips_planner_and_locks_retrieval_to_source(monkeypatch):
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: pytest.fail(
+            "a resolved source should not be reclassified"
+        ),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+
+    plan = agent._node_query_understanding(
+        {
+            "user_query": "Tell me about the first paper (referenced paper ID W123)",
+            "active_query": "Tell me about the first paper (referenced paper ID W123)",
+            "focus_paper_id": "W123",
+            "focus_paper_title": "A Survey on RAG Meeting LLMs",
+            "model_name": "test-model",
+            "request_id": "test",
+            "llm_usage": [],
+        }
+    )
+    fusion = agent._node_candidate_fusion(
+        {
+            "focus_paper_id": "W123",
+            "graph_raw_results": [{"paper_id": "W456"}],
+            "vector_raw_results": [{"paper_id": "W789"}],
+        }
+    )
+
+    assert plan["route"] == "hybrid"
+    assert plan["graph_intent"] == "paper_details"
+    assert plan["graph_paper_id"] == "W123"
+    assert plan["semantic_query"] == "A Survey on RAG Meeting LLMs"
+    assert fusion["fused_paper_ids"] == ["W123"]
+
+
+def test_focused_paper_without_abstract_is_not_used_as_evidence(monkeypatch):
+    monkeypatch.setattr(agent_module, "get_documents_by_ids", lambda _ids: {})
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    state = {
+        "user_query": "Tell me more about paper W123",
+        "focus_paper_id": "W123",
+        "fused_paper_ids": ["W123"],
+        "vector_raw_results": [],
+        "expanded_graph_context": {},
+        "graph_raw_results": [],
+        "graph_query_attempts": [],
+        "retrieval_errors": [],
+    }
+
+    result = agent._node_reranker(state)
+
+    assert result["reranked_evidence"] == []
+    assert result["source_ids"] == set()
+
+
+def test_focused_paper_only_reports_the_selected_source():
+    class Reranker:
+        def predict(self, pairs):
+            assert len(pairs) == 1
+            return [1.0]
+
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.reranker = Reranker()
+    result = agent._node_reranker(
+        {
+            "user_query": "Tell me more about the first paper",
+            "focus_paper_id": "W123",
+            "focus_paper_title": "A Survey on RAG Meeting LLMs",
+            "fused_paper_ids": ["W123"],
+            "vector_raw_results": [
+                {
+                    "paper_id": "W123",
+                    "document": "RAG abstract",
+                    "metadata": {"title": "A Survey on RAG Meeting LLMs"},
+                },
+                {
+                    "paper_id": "W456",
+                    "document": "Polymer abstract",
+                    "metadata": {"title": "Physical Chemistry of Polymers"},
+                },
+            ],
+            "expanded_graph_context": {},
+            "graph_raw_results": [],
+            "graph_query_attempts": [],
+            "retrieval_errors": [],
+        }
+    )
+
+    assert [item["paper_id"] for item in result["reranked_evidence"]] == ["W123"]
+    assert [item["paper_id"] for item in result["retrieval"]["vector_sources"]] == [
+        "W123"
+    ]
+
+
+def test_focused_paper_does_not_retry_with_another_source():
+    state = {
+        "focus_paper_id": "W123",
+        "current_grade": EvidenceGrade(
+            sufficient=False,
+            rewritten_query="a broader search",
+        ),
+        "active_query": "Tell me more about W123",
+        "user_query": "Tell me more about W123",
+        "retry_count": 0,
+        "max_retries": 1,
+        "attempt_history": [{"query": "Tell me more about W123"}],
+        "reranked_evidence": [{"paper_id": "W123"}],
+    }
+
+    assert PaperTrailAgent._next_after_grade(state) == "abstain"
+
+
+def test_focused_paper_can_load_by_id_when_graph_expansion_is_unavailable(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        agent_module,
+        "expand_papers",
+        lambda _ids: (_ for _ in ()).throw(GraphUnavailableError("Neo4j offline")),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+
+    result = agent._node_graph_expansion(
+        {
+            "route": "hybrid",
+            "focus_paper_id": "W123",
+            "fused_paper_ids": ["W123"],
+            "vector_raw_results": [],
+            "retrieval_errors": [],
+            "request_id": "test",
+        }
+    )
+
+    assert result["expanded_graph_context"] == {}
+    assert result["retrieval_errors"][0]["tool"] == "graph_expansion"
 
 
 def _route_plan(mode: str) -> dict:
@@ -286,6 +461,103 @@ def test_paper_metadata_question_uses_hybrid_even_if_planner_selects_semantic(
     assert "graph" in result["graph_terms"]
 
 
+@pytest.mark.parametrize("planner_paper_id", [None, "W999"])
+def test_paper_details_without_query_id_falls_back_to_keyword_search(
+    monkeypatch, planner_paper_id
+) -> None:
+    plan = QueryPlan(
+        mode="semantic",
+        reason="The planner selected a paper-details lookup.",
+        semantic_query="graph neural networks",
+        graph_intent="paper_details",
+        graph_paper_id=planner_paper_id,
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: SimpleNamespace(text=plan.model_dump_json()),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+    query = "What methods are used in recent papers about graph neural networks?"
+
+    result = agent._node_query_understanding(
+        {
+            "user_query": query,
+            "active_query": query,
+            "model_name": "test-model",
+            "request_id": "test",
+            "llm_usage": [],
+        }
+    )
+
+    assert result["route"] == "hybrid"
+    assert result["graph_intent"] == "search"
+    assert result["graph_paper_id"] == ""
+    assert "graph" in result["graph_terms"]
+    assert "No explicit paper ID" in result["route_reason"]
+
+
+def test_paper_details_uses_id_explicitly_present_in_query(monkeypatch) -> None:
+    plan = QueryPlan(
+        mode="graph",
+        reason="The request asks for a specific paper.",
+        semantic_query="paper details",
+        graph_intent="paper_details",
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: SimpleNamespace(text=plan.model_dump_json()),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+
+    result = agent._node_query_understanding(
+        {
+            "user_query": "Summarize paper W12345.",
+            "active_query": "Summarize paper W12345.",
+            "model_name": "test-model",
+            "request_id": "test",
+            "llm_usage": [],
+        }
+    )
+
+    assert result["graph_intent"] == "paper_details"
+    assert result["graph_paper_id"] == "W12345"
+
+
+def test_missing_author_name_falls_back_to_keyword_search(monkeypatch) -> None:
+    plan = QueryPlan(
+        mode="semantic",
+        reason="The planner selected an author lookup.",
+        semantic_query="recent papers",
+        graph_intent="author_papers",
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "generate_content_with_retry",
+        lambda *_args, **_kwargs: SimpleNamespace(text=plan.model_dump_json()),
+    )
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = object()
+    query = "Find papers by the author in question"
+
+    result = agent._node_query_understanding(
+        {
+            "user_query": query,
+            "active_query": query,
+            "model_name": "test-model",
+            "request_id": "test",
+            "llm_usage": [],
+        }
+    )
+
+    assert result["route"] == "hybrid"
+    assert result["graph_intent"] == "search"
+    assert result["graph_terms"]
+
+
 def test_ambiguous_plan_explicitly_falls_back_to_hybrid(monkeypatch) -> None:
     plan = QueryPlan(
         mode="semantic",
@@ -316,7 +588,7 @@ def test_ambiguous_plan_explicitly_falls_back_to_hybrid(monkeypatch) -> None:
     assert result["route_reason"].startswith("Ambiguous request")
 
 
-def test_invalid_structured_route_fails_explicitly(monkeypatch) -> None:
+def test_invalid_structured_route_falls_back_to_query_search(monkeypatch) -> None:
     monkeypatch.setattr(
         agent_module,
         "generate_content_with_retry",
@@ -325,16 +597,19 @@ def test_invalid_structured_route_fails_explicitly(monkeypatch) -> None:
     agent = PaperTrailAgent.__new__(PaperTrailAgent)
     agent.client = object()
 
-    with pytest.raises(GroundingValidationError, match="invalid retrieval plan"):
-        agent._node_query_understanding(
-            {
-                "user_query": "Question",
-                "active_query": "Question",
-                "model_name": "test-model",
-                "request_id": "test",
-                "llm_usage": [],
-            }
-        )
+    result = agent._node_query_understanding(
+        {
+            "user_query": "Question",
+            "active_query": "Question",
+            "model_name": "test-model",
+            "request_id": "test",
+            "llm_usage": [],
+        }
+    )
+
+    assert result["route"] == "semantic"
+    assert result["semantic_query"] == "Question"
+    assert result["graph_intent"] == "search"
 
 
 def test_retry_is_bounded_and_requires_a_new_query() -> None:
