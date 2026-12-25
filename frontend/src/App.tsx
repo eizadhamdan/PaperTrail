@@ -1,20 +1,35 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { Banner } from "./components/ui/Banner";
 import { Composer } from "./components/chat/Composer";
 import { MessageList } from "./components/chat/MessageList";
 import { WelcomeScreen } from "./components/chat/WelcomeScreen";
 import { Sidebar } from "./components/layout/Sidebar";
 import { Topbar } from "./components/layout/Topbar";
+import { AboutPage } from "./components/layout/AboutPage";
 import { useChat } from "./hooks/useChat";
 import { useConversations } from "./hooks/useConversations";
 import { useHealth } from "./hooks/useHealth";
 import { useModels } from "./hooks/useModels";
+import { saveKey } from "./lib/http";
+import type { WorkflowMode } from "./lib/api";
+import { PanelLeftOpen } from "lucide-react";
 
 function App() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [activeView, setActiveView] = useState<"chat" | "about">("chat");
+  const [keyPromptOpen, setKeyPromptOpen] = useState(false);
+  const [keyInput, setKeyInput] = useState("");
+  const [selectedMode, setSelectedMode] = useState<WorkflowMode>("auto");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wasSendingRef = useRef(false);
   const noticeTimerRef = useRef<number | null>(null);
@@ -34,6 +49,7 @@ function App() {
     activeId: conversations.activeId,
     setActiveId: conversations.setActiveId,
     selectedModel: models.selectedModel,
+    selectedMode,
     upsertConversation: conversations.upsertConversation,
     setApiOnline: health.setApiOnline,
     setGraphAvailable: health.setGraphAvailable,
@@ -50,6 +66,13 @@ function App() {
     updateViewport();
     mediaQuery.addEventListener("change", updateViewport);
     return () => mediaQuery.removeEventListener("change", updateViewport);
+  }, []);
+
+  useEffect(() => {
+    const showKeyPrompt = () => setKeyPromptOpen(true);
+    window.addEventListener("papertrail:unauthorized", showKeyPrompt);
+    return () =>
+      window.removeEventListener("papertrail:unauthorized", showKeyPrompt);
   }, []);
 
   useEffect(() => {
@@ -107,6 +130,7 @@ function App() {
       chat.clearChat();
       setError(null);
       setNotice(null);
+      setActiveView("chat");
       setMobileNavOpen(false);
       textareaRef.current?.focus();
     }
@@ -114,6 +138,7 @@ function App() {
 
   async function openConversation(id: string) {
     if (isBusy) return;
+    setActiveView("chat");
     setError(null);
     setNotice(null);
     setMobileNavOpen(false);
@@ -159,6 +184,15 @@ function App() {
     chat.dismissFailed();
   }
 
+  function submitKey(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!keyInput.trim()) return;
+    saveKey(keyInput.trim());
+    setKeyPromptOpen(false);
+    setKeyInput("");
+    window.location.reload();
+  }
+
   return (
     <div className="app-shell">
       {mobileNavOpen && (
@@ -170,7 +204,7 @@ function App() {
         />
       )}
       <aside
-        className={`sidebar ${mobileNavOpen ? "sidebar-open" : ""}`}
+        className={`sidebar ${mobileNavOpen ? "sidebar-open" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
         aria-hidden={isMobile && !mobileNavOpen}
         inert={isMobile && !mobileNavOpen}
       >
@@ -185,18 +219,46 @@ function App() {
           onOpen={(id) => void openConversation(id)}
           onDelete={(id) => void deleteConversation(id)}
           onClose={() => setMobileNavOpen(false)}
+          onOpenAbout={() => {
+            setActiveView("about");
+            setMobileNavOpen(false);
+          }}
+          onToggleCollapsed={() =>
+            setSidebarCollapsed((collapsed) => !collapsed)
+          }
+          collapsed={sidebarCollapsed}
         />
       </aside>
+      {sidebarCollapsed && !isMobile && (
+        <button
+          className="sidebar-expand"
+          type="button"
+          onClick={() => setSidebarCollapsed(false)}
+          aria-label="Expand sidebar"
+        >
+          <PanelLeftOpen size={18} />
+        </button>
+      )}
 
       <main className="main-panel">
         <Topbar
-          title={activeConversation?.title ?? "New conversation"}
+          title={
+            activeView === "about"
+              ? "About PaperTrail"
+              : activeConversation?.title ?? "New conversation"
+          }
           models={models.models}
           selectedModel={models.selectedModel}
           disabled={isBusy}
           onSelectModel={models.chooseModel}
           onOpenNavigation={() => setMobileNavOpen(true)}
         />
+        {activeView === "about" ? (
+          <div className="chat-scroll about-scroll">
+            <AboutPage />
+          </div>
+        ) : (
+          <>
         <div
           className={`chat-scroll ${chat.messages.length === 0 ? "chat-scroll-empty" : ""}`}
         >
@@ -273,6 +335,8 @@ function App() {
             value={chat.draft}
             disabled={isBusy}
             isSending={chat.isSending}
+            mode={selectedMode}
+            onModeChange={setSelectedMode}
             onChange={chat.setDraft}
             onSubmit={chat.submitDraft}
             onStopGenerating={chat.stopGenerating}
@@ -283,7 +347,27 @@ function App() {
             original papers.
           </div>
         </footer>
+          </>
+        )}
       </main>
+      {keyPromptOpen && (
+        <div className="key-modal-backdrop" role="presentation">
+          <form className="key-modal" onSubmit={submitKey}>
+            <h2>Enter PaperTrail key</h2>
+            <p>Use the shared access key configured by this application.</p>
+            <input
+              type="password"
+              value={keyInput}
+              onChange={(event) => setKeyInput(event.target.value)}
+              placeholder="Access key"
+              autoFocus
+            />
+            <button type="submit" disabled={!keyInput.trim()}>
+              Continue
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

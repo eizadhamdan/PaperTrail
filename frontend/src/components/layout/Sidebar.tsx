@@ -1,4 +1,4 @@
-import { Atom, Plus, X } from "lucide-react";
+import { Atom, Info, PanelLeftClose, Plus, X } from "lucide-react";
 import type { ConversationSummary } from "../../lib/api";
 import { ConnectionStatus } from "../sidebar/ConnectionStatus";
 import { ConversationList } from "../sidebar/ConversationList";
@@ -16,6 +16,9 @@ type SidebarProps = {
   onOpen: (id: string) => void;
   onDelete: (id: string) => void;
   onClose: () => void;
+  onOpenAbout: () => void;
+  onToggleCollapsed: () => void;
+  collapsed: boolean;
 };
 
 export function Sidebar({
@@ -29,6 +32,9 @@ export function Sidebar({
   onOpen,
   onDelete,
   onClose,
+  onOpenAbout,
+  onToggleCollapsed,
+  collapsed,
 }: SidebarProps) {
   return (
     <>
@@ -44,6 +50,15 @@ export function Sidebar({
         >
           <X size={18} />
         </IconButton>
+        {!collapsed && (
+          <IconButton
+            className="desktop-collapse"
+            onClick={onToggleCollapsed}
+            label="Collapse sidebar"
+          >
+            <PanelLeftClose size={18} />
+          </IconButton>
+        )}
       </div>
       <button
         className="new-chat-button"
@@ -71,6 +86,10 @@ export function Sidebar({
         apiOnline={apiOnline}
         graphAvailable={graphAvailable}
       />
+      <button className="about-button" type="button" onClick={onOpenAbout}>
+        <Info size={16} />
+        <span>About PaperTrail</span>
+      </button>
     </>
   );
 }

@@ -1,5 +1,6 @@
 """Typed, parameterized read tools for the PaperTrail knowledge graph."""
 
+import re
 from typing import Annotated
 
 from pydantic import BaseModel, Field
@@ -9,25 +10,27 @@ from papertrail.graph_store import run_cypher_query
 MAX_GRAPH_RESULTS = 30
 
 SEARCH_PAPERS_QUERY = """
-MATCH (p:Paper)
+UNWIND $searches AS s
+CALL db.index.fulltext.queryNodes('paper_search', s.query, {limit: $per_term})
+YIELD node, score
+WITH s, score,
+     CASE WHEN node:Paper THEN [node]
+          ELSE ([(node)-[:AUTHORED]->(a:Paper) | a] +
+                [(node)<-[:USES_METHOD|IN_CATEGORY]-(b:Paper) | b])[0..200]
+     END AS papers
+UNWIND papers AS p
+WITH p, collect(DISTINCT s.term) AS matched_terms, max(score) AS score
+ORDER BY size(matched_terms) DESC, score DESC, p.id
+LIMIT $limit
 OPTIONAL MATCH (a:Author)-[:AUTHORED]->(p)
 OPTIONAL MATCH (p)-[:USES_METHOD]->(m:Concept)
 OPTIONAL MATCH (p)-[:IN_CATEGORY]->(c:Category)
-WITH p,
+WITH p, matched_terms, score,
      collect(DISTINCT a.name) AS authors,
      collect(DISTINCT m.name) AS concepts,
      collect(DISTINCT c.name) AS categories
-WITH p, authors, concepts, categories,
-     [term IN $terms WHERE
-        toLower(coalesce(p.title, '')) CONTAINS term OR
-        any(name IN authors WHERE toLower(name) CONTAINS term) OR
-        any(name IN concepts WHERE toLower(name) CONTAINS term) OR
-        any(name IN categories WHERE toLower(name) CONTAINS term)
-     ] AS matched_terms
-WHERE size(matched_terms) > 0
 RETURN p.id AS paper_id, p.title AS title, authors, concepts, categories, matched_terms
-ORDER BY size(matched_terms) DESC, p.id
-LIMIT $limit
+ORDER BY size(matched_terms) DESC, score DESC, paper_id
 """
 
 PAPER_DETAILS_QUERY = """
@@ -70,6 +73,16 @@ class GraphSearchInput(BaseModel):
     limit: int = Field(default=MAX_GRAPH_RESULTS, ge=1, le=MAX_GRAPH_RESULTS)
 
 
+def _lucene_query(term: str) -> str | None:
+    words = re.findall(r"\w+", term.lower())
+    if not words:
+        return None
+    if len(words) > 1:
+        return '"' + " ".join(words) + '"'
+    word = words[0]
+    return f"{word} OR {word}*" if len(word) >= 4 else word
+
+
 def search_papers(criteria: GraphSearchInput) -> list[dict]:
     """Search papers by title, author, concept, or category using fixed Cypher."""
     normalized_terms = [
@@ -79,9 +92,16 @@ def search_papers(criteria: GraphSearchInput) -> list[dict]:
     ]
     if not normalized_terms:
         raise ValueError("At least one non-empty graph search term is required.")
+    searches = [
+        {"term": term, "query": query}
+        for term in normalized_terms[:10]
+        if (query := _lucene_query(term))
+    ]
+    if not searches:
+        return []
     return run_cypher_query(
         SEARCH_PAPERS_QUERY,
-        {"terms": normalized_terms[:10], "limit": criteria.limit},
+        {"searches": searches, "per_term": 100, "limit": criteria.limit},
     )
 
 

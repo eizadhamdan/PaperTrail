@@ -1,9 +1,18 @@
 import { parseSseChunk } from "./sse";
+import { apiFetch } from "./http";
 
 export type ChatTurn = {
   role: "user" | "assistant";
   content: string;
 };
+
+export type WorkflowMode =
+  | "auto"
+  | "general"
+  | "research"
+  | "documents"
+  | "data"
+  | "web";
 
 export type VectorSource = {
   paper_id: string;
@@ -15,6 +24,12 @@ export type VectorSource = {
 export type RetrievalTrace = {
   request_id?: string | null;
   agent_mode?: "router" | "react";
+  workflow?: string | null;
+  task_type?: string | null;
+  decision_trace?: Record<string, unknown> | null;
+  answer_basis?: string | null;
+  sources?: Record<string, unknown>[];
+  standalone_query?: string | null;
   route?: "graph" | "semantic" | "hybrid" | null;
   route_reason?: string | null;
   attempt?: number;
@@ -158,7 +173,7 @@ const apiBase = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
 
 export async function checkApi(): Promise<ApiHealth> {
   try {
-    const response = await fetch(`${apiBase}/api/health`);
+    const response = await apiFetch(`${apiBase}/api/health`);
     if (!response.ok) {
       return { apiAvailable: false, graphAvailable: false };
     }
@@ -175,19 +190,19 @@ export async function checkApi(): Promise<ApiHealth> {
 }
 
 export async function getGeminiModels(): Promise<GeminiModelCatalog> {
-  const response = await fetch(`${apiBase}/api/models`);
+  const response = await apiFetch(`${apiBase}/api/models`);
   if (!response.ok) throw new Error("Could not load available Gemini models.");
   return (await response.json()) as GeminiModelCatalog;
 }
 
 export async function listConversations(): Promise<ConversationSummary[]> {
-  const response = await fetch(`${apiBase}/api/conversations`);
+  const response = await apiFetch(`${apiBase}/api/conversations`);
   if (!response.ok) throw new Error("Could not load saved conversations.");
   return (await response.json()) as ConversationSummary[];
 }
 
 export async function createConversation(): Promise<ConversationSummary> {
-  const response = await fetch(`${apiBase}/api/conversations`, {
+  const response = await apiFetch(`${apiBase}/api/conversations`, {
     method: "POST",
   });
   if (!response.ok) throw new Error("Could not create a conversation.");
@@ -197,7 +212,7 @@ export async function createConversation(): Promise<ConversationSummary> {
 export async function getConversation(
   conversationId: string,
 ): Promise<ConversationDetail> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${apiBase}/api/conversations/${encodeURIComponent(conversationId)}`,
   );
   if (!response.ok) throw new Error("Could not load this conversation.");
@@ -207,7 +222,7 @@ export async function getConversation(
 export async function removeConversation(
   conversationId: string,
 ): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${apiBase}/api/conversations/${encodeURIComponent(conversationId)}`,
     { method: "DELETE" },
   );
@@ -220,8 +235,9 @@ export async function sendChatMessage(
   modelId: string,
   retry = false,
   agentMode?: "router" | "react",
+  mode: WorkflowMode = "auto",
 ): Promise<ChatResponse> {
-  const response = await fetch(`${apiBase}/api/chat`, {
+  const response = await apiFetch(`${apiBase}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -229,6 +245,7 @@ export async function sendChatMessage(
       conversation_id: conversationId,
       model_id: modelId || undefined,
       agent_mode: agentMode,
+      mode,
       retry,
     }),
   });
@@ -254,8 +271,9 @@ export async function streamChatMessage(
   onEvent: (event: ChatStreamEvent) => void,
   signal: AbortSignal,
   agentMode?: "router" | "react",
+  mode: WorkflowMode = "auto",
 ): Promise<ChatResponse> {
-  const response = await fetch(`${apiBase}/api/chat/stream`, {
+  const response = await apiFetch(`${apiBase}/api/chat/stream`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -266,6 +284,7 @@ export async function streamChatMessage(
       conversation_id: conversationId,
       model_id: modelId || undefined,
       agent_mode: agentMode,
+      mode,
       retry,
     }),
     signal,

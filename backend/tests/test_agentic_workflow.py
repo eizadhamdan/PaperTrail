@@ -20,6 +20,46 @@ from papertrail.tools.vector_tool import VectorStoreUnavailableError
 from papertrail.tools.registry import ToolResult
 
 
+def test_follow_up_is_rewritten(monkeypatch):
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = None
+    reply = SimpleNamespace(
+        text='{"standalone_query": "What methods do the GraphSAGE authors use?"}',
+        usage_metadata=None,
+    )
+    monkeypatch.setattr(
+        agent_module, "generate_content_with_retry", lambda *args, **kwargs: reply
+    )
+    state = PaperTrailAgent._initial_state(
+        "What methods do they use?",
+        [{"role": "user", "content": "Who wrote GraphSAGE?"}],
+        "test-model",
+        1,
+        "router",
+    )
+    update = agent._node_contextualize(state)
+    assert "GraphSAGE" in update["active_query"]
+
+
+def test_contextualize_fallback_keeps_original(monkeypatch):
+    agent = PaperTrailAgent.__new__(PaperTrailAgent)
+    agent.client = None
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr(agent_module, "generate_content_with_retry", fail)
+    state = PaperTrailAgent._initial_state(
+        "What methods do they use?",
+        [{"role": "user", "content": "Who wrote GraphSAGE?"}],
+        "test-model",
+        1,
+        "router",
+    )
+    update = agent._node_contextualize(state)
+    assert update["active_query"] == "What methods do they use?"
+
+
 def _route_plan(mode: str) -> dict:
     return {
         "route": mode,
@@ -138,7 +178,7 @@ def test_stream_with_evidence_emits_progress_and_result() -> None:
     progress = streamed[:-1]
     assert progress[0] == {
         "type": "node_start",
-        "node": "query_understanding",
+        "node": "intent_router",
         "attempt": 1,
     }
     assert all(event["type"] in {"node_start", "node_end"} for event in progress)

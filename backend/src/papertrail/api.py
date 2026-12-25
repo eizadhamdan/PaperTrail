@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
@@ -22,6 +22,7 @@ from .agent import (
 )
 from . import chat_store
 from .automation.router import automation_router, ui_router
+from .auth import limit_chat, require_ui_key
 from .config import load_gemini_model_catalog
 from .graph_store import GraphQueryError, GraphUnavailableError, check_graph_connection
 from .tools.vector_tool import VectorStoreUnavailableError
@@ -80,6 +81,12 @@ class ToolCallTrace(BaseModel):
 class RetrievalTrace(BaseModel):
     request_id: str | None = None
     agent_mode: Literal["router", "react"] = "router"
+    workflow: str | None = None
+    task_type: str | None = None
+    decision_trace: dict | None = None
+    answer_basis: str | None = None
+    sources: list[dict] = Field(default_factory=list)
+    standalone_query: str | None = None
     route: str | None = None
     route_reason: str | None = None
     attempt: int = 1
@@ -117,6 +124,7 @@ class ChatRequest(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=64)
     model_id: str | None = Field(default=None, min_length=1, max_length=100)
     agent_mode: Literal["router", "react"] | None = None
+    mode: Literal["auto", "general", "research", "documents", "data", "web"] = "auto"
     retry: bool = False
 
     @field_validator("message")
@@ -169,7 +177,16 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="PaperTrail API", version="0.1.0", lifespan=lifespan)
+AUTH = [Depends(require_ui_key)]
+
+app = FastAPI(
+    title="PaperTrail API",
+    version="0.1.0",
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -177,10 +194,10 @@ app.add_middleware(
     ],
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 app.include_router(automation_router)
-app.include_router(ui_router)
+app.include_router(ui_router, dependencies=AUTH)
 
 
 @app.get("/api/health")
@@ -192,7 +209,7 @@ def health() -> dict[str, str | bool]:
     }
 
 
-@app.get("/api/models", response_model=GeminiModelCatalog)
+@app.get("/api/models", response_model=GeminiModelCatalog, dependencies=AUTH)
 def list_gemini_models() -> dict:
     try:
         return load_gemini_model_catalog()
@@ -203,7 +220,11 @@ def list_gemini_models() -> dict:
         ) from error
 
 
-@app.get("/api/conversations", response_model=list[ConversationSummary])
+@app.get(
+    "/api/conversations",
+    response_model=list[ConversationSummary],
+    dependencies=AUTH,
+)
 def list_conversations(response: Response) -> list[dict]:
     response.headers["Cache-Control"] = "no-store"
     return chat_store.list_conversations()
@@ -213,12 +234,17 @@ def list_conversations(response: Response) -> list[dict]:
     "/api/conversations",
     response_model=ConversationSummary,
     status_code=201,
+    dependencies=AUTH,
 )
 def create_conversation() -> dict:
     return chat_store.create_conversation()
 
 
-@app.get("/api/conversations/{conversation_id}", response_model=ConversationDetail)
+@app.get(
+    "/api/conversations/{conversation_id}",
+    response_model=ConversationDetail,
+    dependencies=AUTH,
+)
 def get_conversation(conversation_id: str) -> dict:
     conversation = chat_store.get_conversation(conversation_id)
     if conversation is None:
@@ -226,7 +252,11 @@ def get_conversation(conversation_id: str) -> dict:
     return conversation
 
 
-@app.delete("/api/conversations/{conversation_id}", status_code=204)
+@app.delete(
+    "/api/conversations/{conversation_id}",
+    status_code=204,
+    dependencies=AUTH,
+)
 def delete_conversation(conversation_id: str) -> None:
     if not chat_store.delete_conversation(conversation_id):
         raise HTTPException(status_code=404, detail="Conversation not found.")
@@ -290,11 +320,15 @@ def _run_chat(request: ChatRequest, model_id: str) -> ChatResponse:
     mode_option = (
         {"agent_mode": request.agent_mode} if request.agent_mode is not None else {}
     )
+    workflow_option = (
+        {"workflow_mode": request.mode} if request.mode != "auto" else {}
+    )
     result: AgentResult = get_agent().run_with_evidence(
         request.message,
         prepared.history,
         model_name=model_id,
         **mode_option,
+        **workflow_option,
     )
     return _finish_chat(prepared, result)
 
@@ -404,7 +438,11 @@ def _resolve_model_id(request: ChatRequest) -> str:
     return model_id
 
 
-@app.post("/api/chat", response_model=ChatResponse)
+@app.post(
+    "/api/chat",
+    response_model=ChatResponse,
+    dependencies=[*AUTH, Depends(limit_chat)],
+)
 async def chat(request: ChatRequest) -> ChatResponse:
     model_id = _resolve_model_id(request)
     try:
@@ -435,11 +473,15 @@ def _stream_chat(
             if request.agent_mode is not None
             else {}
         )
+        workflow_option = (
+            {"workflow_mode": request.mode} if request.mode != "auto" else {}
+        )
         for item in agent.stream_with_evidence(
             request.message,
             prepared.history,
             model_name=model_id,
             **mode_option,
+            **workflow_option,
         ):
             if isinstance(item, tuple) and len(item) == 2 and item[0] == "result":
                 response = _finish_chat(prepared, item[1])
@@ -458,7 +500,10 @@ def _stream_chat(
         yield _sse_event("error", {"status": status, "detail": detail})
 
 
-@app.post("/api/chat/stream")
+@app.post(
+    "/api/chat/stream",
+    dependencies=[*AUTH, Depends(limit_chat)],
+)
 async def chat_stream(request: ChatRequest) -> StreamingResponse:
     model_id = _resolve_model_id(request)
     try:

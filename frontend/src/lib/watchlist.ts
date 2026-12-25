@@ -1,5 +1,7 @@
 // Drop-in API helpers for the watchlist and feedback endpoints.
 // Uses the same VITE_API_URL convention as lib/api.ts.
+import { apiFetch } from "./http";
+
 const apiBase = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
 
 export type WatchTopic = {
@@ -12,7 +14,7 @@ export type WatchTopic = {
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${apiBase}${path}`, {
+  const response = await apiFetch(`${apiBase}${path}`, {
     headers: { "Content-Type": "application/json" },
     ...init,
   });

@@ -1,4 +1,7 @@
 export const progressLabels: Record<string, string> = {
+  intent_router: "Classifying the task",
+  general_answer: "Preparing an answer",
+  contextualize: "Understanding your follow-up",
   query_understanding: "Planning retrieval",
   graph_retrieval: "Searching the knowledge graph",
   semantic_retrieval: "Searching paper abstracts",

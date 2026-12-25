@@ -31,6 +31,23 @@ def client(tmp_path, monkeypatch):
         yield test_client
 
 
+def test_ui_auth_requires_shared_key(client: TestClient, monkeypatch) -> None:
+    monkeypatch.delenv("PAPERTRAIL_AUTH_DISABLED", raising=False)
+    monkeypatch.delenv("PAPERTRAIL_UI_KEY", raising=False)
+    assert client.get("/api/conversations").status_code == 503
+
+    monkeypatch.setenv("PAPERTRAIL_UI_KEY", "shared-development-key")
+    assert client.get("/api/conversations").status_code == 401
+    assert client.get(
+        "/api/conversations",
+        headers={"Authorization": "Bearer wrong-key"},
+    ).status_code == 401
+    assert client.get(
+        "/api/conversations",
+        headers={"Authorization": "Bearer shared-development-key"},
+    ).status_code == 200
+
+
 def test_health_endpoint_reports_graph_available(
     client: TestClient, monkeypatch
 ) -> None:

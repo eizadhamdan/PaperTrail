@@ -11,6 +11,25 @@ load_dotenv()
 
 GEMINI_MODELS_FILE = Path(__file__).with_name("gemini_models.json")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_DECISION_MODEL = os.getenv("GEMINI_DECISION_MODEL", "gemini-decision-2")
+GEMINI_DECISIONS_ENABLED = os.getenv("GEMINI_DECISIONS_ENABLED", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+GEMINI_DECISION_ROUTING_ENABLED = os.getenv(
+    "GEMINI_DECISION_ROUTING_ENABLED", "true"
+).strip().lower() in {"1", "true", "yes", "on"}
+PAPERTRAIL_DECISION_MIN_CONFIDENCE = float(
+    os.getenv("PAPERTRAIL_DECISION_MIN_CONFIDENCE", "0.65")
+)
+PAPERTRAIL_DECISION_YES_THRESHOLD = float(
+    os.getenv("PAPERTRAIL_DECISION_YES_THRESHOLD", "0.75")
+)
+PAPERTRAIL_DECISION_NO_THRESHOLD = float(
+    os.getenv("PAPERTRAIL_DECISION_NO_THRESHOLD", "0.25")
+)
 NEO4J_URI = os.getenv("NEO4J_URI")
 NEO4J_USERNAME = os.getenv("NEO4J_USERNAME")
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD")

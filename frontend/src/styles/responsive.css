@@ -1,4 +1,14 @@
 @media (max-width: 760px) {
+  .sidebar-collapsed {
+    width: min(300px, calc(100vw - 46px));
+    flex-basis: auto;
+  }
+  .sidebar-expand {
+    display: none;
+  }
+  .desktop-collapse {
+    display: none;
+  }
   .sidebar {
     position: fixed;
     z-index: 20;
@@ -101,6 +111,16 @@
   }
   .message-content-wrap {
     max-width: 88%;
+  }
+  .about-page {
+    width: calc(100% - 32px);
+    margin: 32px auto;
+  }
+  .about-page h1 {
+    font-size: 34px;
+  }
+  .about-grid {
+    grid-template-columns: 1fr;
   }
 }
 

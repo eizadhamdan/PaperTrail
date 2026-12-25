@@ -28,3 +28,23 @@
   text-align: center;
   font-size: 14px;
 }
+
+.mode-selector {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #647166;
+  font-size: 13px;
+}
+
+.mode-selector select {
+  height: 30px;
+  border: 1px solid #ccd7ca;
+  border-radius: 7px;
+  background: #f8faf7;
+  color: #365143;
+  font-size: 13px;
+  font-weight: 700;
+  outline: none;
+  padding: 0 26px 0 8px;
+}

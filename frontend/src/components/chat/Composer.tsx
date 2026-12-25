@@ -1,5 +1,7 @@
 import { useEffect, useRef, type FormEvent, type KeyboardEvent } from "react";
 import { ArrowUp, Square } from "lucide-react";
+import type { WorkflowMode } from "../../lib/api";
+import { ModeSelector } from "./ModeSelector";
 
 type ComposerProps = {
   value: string;
@@ -9,6 +11,8 @@ type ComposerProps = {
   onSubmit: () => void;
   onStopGenerating: () => void;
   onTextareaReady: (textarea: HTMLTextAreaElement | null) => void;
+  mode: WorkflowMode;
+  onModeChange: (mode: WorkflowMode) => void;
 };
 
 export function Composer({
@@ -19,6 +23,8 @@ export function Composer({
   onSubmit,
   onStopGenerating,
   onTextareaReady,
+  mode,
+  onModeChange,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -64,10 +70,17 @@ export function Composer({
         disabled={disabled}
       />
       <div className="mt-[7px] flex items-center justify-between">
-        <div className="flex items-center gap-[5px] text-[13px] text-[#647166]">
-          <span className="text-[#3f5145]">↵</span> to send{" "}
-          <span className="mx-0.5 text-[#a3ada2]">·</span>{" "}
-          <span className="text-[#3f5145]">⇧ ↵</span> new line
+        <div className="flex items-center gap-2.5">
+          <ModeSelector
+            value={mode}
+            disabled={disabled}
+            onChange={onModeChange}
+          />
+          <div className="flex items-center gap-[5px] text-[13px] text-[#647166]">
+            <span className="text-[#3f5145]">↵</span> to send{" "}
+            <span className="mx-0.5 text-[#a3ada2]">·</span>{" "}
+            <span className="text-[#3f5145]">⇧ ↵</span> new line
+          </div>
         </div>
         <div className="flex items-center gap-2.5">
           <span className="text-[13px] text-[#68766b]">
