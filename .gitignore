@@ -185,3 +185,4 @@ cython_debug/
 
 data/
 chroma_db/
+node_modules

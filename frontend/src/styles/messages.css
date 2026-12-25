@@ -207,6 +207,28 @@
   background: #b9684f;
 }
 
+.message-feedback {
+  display: flex;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.message-feedback button {
+  width: 30px;
+  height: 30px;
+  border: 1px solid #dce2d8;
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+  opacity: 0.72;
+}
+
+.message-feedback button:hover,
+.message-feedback button.selected {
+  background: #e9ede6;
+  opacity: 1;
+}
+
 .thinking-label {
   color: #758176;
   font-size: 13px;

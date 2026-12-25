@@ -1,0 +1,132 @@
+{
+  "name": "PaperTrail - Daily ingest",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 6
+            }
+          ]
+        }
+      },
+      "name": "Every day",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.openalex.org/works",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "={{ 'has_abstract:true,concepts.id:C41008148|C154945302,from_publication_date:' + $now.minus({days: 2}).toFormat('yyyy-MM-dd') }}"
+            },
+            {
+              "name": "per_page",
+              "value": "50"
+            },
+            {
+              "name": "mailto",
+              "value": "you@example.com"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Fetch new papers (OpenAlex)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const results = $input.first().json.results || [];\nconst rebuild = (idx) => {\n  if (!idx) return '';\n  const words = [];\n  for (const [w, pos] of Object.entries(idx)) for (const p of pos) words.push([p, w]);\n  return words.sort((a, b) => a[0] - b[0]).map(x => x[1]).join(' ');\n};\nconst papers = results.map(r => ({\n  id: r.id.split('/').pop(),\n  title: r.title || '',\n  authors: (r.authorships || []).map(a => a.author.display_name).filter(Boolean),\n  categories: (r.concepts || []).map(c => c.display_name),\n  summary: rebuild(r.abstract_inverted_index),\n  published: r.publication_date,\n})).filter(p => p.title && p.summary);\nreturn [{ json: { papers: papers.slice(0, 100), extract_concepts: true } }];"
+      },
+      "name": "Map to PaperTrail schema",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8000/api/automation/ingest",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "={{ $env.PAPERTRAIL_AUTOMATION_KEY }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 300000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}"
+      },
+      "name": "POST /api/automation/ingest",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Every day": {
+      "main": [
+        [
+          {
+            "node": "Fetch new papers (OpenAlex)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch new papers (OpenAlex)": {
+      "main": [
+        [
+          {
+            "node": "Map to PaperTrail schema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map to PaperTrail schema": {
+      "main": [
+        [
+          {
+            "node": "POST /api/automation/ingest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
