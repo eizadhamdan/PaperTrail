@@ -410,3 +410,128 @@
   font-weight: 700;
   cursor: pointer;
 }
+
+.documents-page {
+  width: min(980px, calc(100% - 72px));
+  margin: 0 auto;
+  padding: 44px 0;
+}
+
+.documents-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: 22px;
+}
+
+.documents-eyebrow {
+  color: #718071;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.documents-header h1 {
+  margin: 4px 0 0;
+  font-family: var(--serif);
+  color: #344238;
+  font-size: 42px;
+}
+
+.documents-upload {
+  height: 38px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--forest);
+  color: #fff;
+  padding: 0 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.documents-upload:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.documents-file-input {
+  display: none;
+}
+
+.workspace-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+  overflow-x: auto;
+}
+
+.workspace-tabs button {
+  height: 34px;
+  border: 1px solid #dde4da;
+  border-radius: 999px;
+  background: #fffefa;
+  color: #657166;
+  padding: 0 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.workspace-tabs button.active {
+  border-color: #78917d;
+  background: #edf3ea;
+  color: #2f5140;
+  font-weight: 700;
+}
+
+.documents-error {
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: #f9ece8;
+  color: #9f4638;
+  padding: 10px 12px;
+}
+
+.document-list {
+  display: grid;
+  gap: 9px;
+}
+
+.document-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 72px;
+  border: 1px solid #dde4da;
+  border-radius: 11px;
+  background: #fffefa;
+  padding: 12px 14px;
+}
+
+.document-card h2 {
+  margin: 0 0 4px;
+  color: #344238;
+  font-size: 15px;
+}
+
+.document-card p,
+.documents-empty {
+  margin: 0;
+  color: #7b877c;
+  font-size: 13px;
+}
+
+.document-card button {
+  border: 1px solid #dfc8c1;
+  border-radius: 7px;
+  background: #fffafa;
+  color: #9f4638;
+  padding: 6px 9px;
+  cursor: pointer;
+}
+
+.documents-empty {
+  border: 1px dashed #d5ddd2;
+  border-radius: 11px;
+  padding: 28px;
+  text-align: center;
+}

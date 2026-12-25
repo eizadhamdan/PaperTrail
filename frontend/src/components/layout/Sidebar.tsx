@@ -17,6 +17,7 @@ type SidebarProps = {
   onDelete: (id: string) => void;
   onClose: () => void;
   onOpenAbout: () => void;
+  onOpenDocuments: () => void;
   onToggleCollapsed: () => void;
   collapsed: boolean;
 };
@@ -33,6 +34,7 @@ export function Sidebar({
   onDelete,
   onClose,
   onOpenAbout,
+  onOpenDocuments,
   onToggleCollapsed,
   collapsed,
 }: SidebarProps) {
@@ -82,6 +84,13 @@ export function Sidebar({
         onDelete={onDelete}
       />
       <Watchlist />
+      <button
+        className="about-button"
+        type="button"
+        onClick={onOpenDocuments}
+      >
+        <span>Documents</span>
+      </button>
       <ConnectionStatus
         apiOnline={apiOnline}
         graphAvailable={graphAvailable}

@@ -1,12 +1,15 @@
 import json
 import logging
 import os
+import shutil
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
@@ -26,6 +29,8 @@ from .auth import limit_chat, require_ui_key
 from .config import load_gemini_model_catalog
 from .graph_store import GraphQueryError, GraphUnavailableError, check_graph_connection
 from .tools.vector_tool import VectorStoreUnavailableError
+from .knowledge.repository import KnowledgeRepository
+from .ingestion.pipeline import IngestionPipeline
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +130,7 @@ class ChatRequest(BaseModel):
     model_id: str | None = Field(default=None, min_length=1, max_length=100)
     agent_mode: Literal["router", "react"] | None = None
     mode: Literal["auto", "general", "research", "documents", "data", "web"] = "auto"
+    workspace_id: str | None = Field(default=None, max_length=128)
     retry: bool = False
 
     @field_validator("message")
@@ -167,6 +173,11 @@ def get_agent() -> PaperTrailAgent:
     return PaperTrailAgent()
 
 
+@lru_cache(maxsize=1)
+def get_knowledge_repository() -> KnowledgeRepository:
+    return KnowledgeRepository()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     logging.basicConfig(
@@ -174,6 +185,9 @@ async def lifespan(_: FastAPI):
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
     chat_store.initialize_database()
+    repository = get_knowledge_repository()
+    repository.initialize()
+    repository.ensure_default_workspaces()
     yield
 
 
@@ -207,6 +221,121 @@ def health() -> dict[str, str | bool]:
         "status": "ok" if graph_available else "degraded",
         "knowledge_graph_available": graph_available,
     }
+
+
+class WorkspaceRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    description: str | None = Field(default=None, max_length=500)
+
+
+@app.get("/api/workspaces", dependencies=AUTH)
+def list_workspaces() -> list[dict]:
+    return get_knowledge_repository().ensure_default_workspaces()
+
+
+@app.post("/api/workspaces", status_code=201, dependencies=AUTH)
+def create_workspace(request: WorkspaceRequest) -> dict:
+    return get_knowledge_repository().create_workspace(
+        request.name,
+        request.description,
+    )
+
+
+def _run_ingestion(document_id: str) -> None:
+    try:
+        IngestionPipeline(get_knowledge_repository()).ingest(document_id)
+    except Exception as error:
+        logger.exception("Document ingestion failed: %s", document_id)
+
+
+@app.post("/api/documents", dependencies=AUTH)
+async def upload_document(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+    workspace_id: str = "documents",
+) -> dict:
+    allowed = {
+        ".pdf": "application/pdf",
+        ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".txt": "text/plain",
+        ".md": "text/markdown",
+        ".markdown": "text/markdown",
+    }
+    filename = Path(file.filename or "upload").name
+    suffix = Path(filename).suffix.lower()
+    if suffix not in allowed:
+        raise HTTPException(
+            status_code=422,
+            detail="Unsupported format. Upload PDF, DOCX, TXT, or Markdown files.",
+        )
+
+    document_id = str(uuid.uuid4())
+    upload_dir = Path(__file__).resolve().parents[2] / "data" / "uploads" / workspace_id
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    storage_path = upload_dir / f"{document_id}{suffix}"
+    try:
+        with storage_path.open("wb") as output:
+            shutil.copyfileobj(file.file, output)
+    finally:
+        await file.close()
+
+    repository = get_knowledge_repository()
+    try:
+        document = repository.create_document(
+            workspace_id=workspace_id,
+            source_type=suffix.lstrip("."),
+            title=filename,
+            file_name=filename,
+            mime_type=allowed[suffix],
+            storage_path=str(storage_path),
+        )
+    except KeyError as error:
+        storage_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=404, detail="Workspace not found.") from error
+
+    background_tasks.add_task(_run_ingestion, document["id"])
+    return document
+
+
+@app.get("/api/documents", dependencies=AUTH)
+def list_documents(workspace_id: str | None = None) -> list[dict]:
+    return get_knowledge_repository().list_documents(workspace_id)
+
+
+@app.get("/api/documents/{document_id}", dependencies=AUTH)
+def get_document(document_id: str) -> dict:
+    document = get_knowledge_repository().get_document(document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return document
+
+
+@app.delete("/api/documents/{document_id}", status_code=204, dependencies=AUTH)
+def delete_document(document_id: str) -> None:
+    if not get_knowledge_repository().delete_document(document_id):
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+
+@app.post("/api/documents/{document_id}/reindex", dependencies=AUTH)
+def reindex_document(
+    document_id: str,
+    background_tasks: BackgroundTasks,
+) -> dict:
+    repository = get_knowledge_repository()
+    document = repository.get_document(document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    repository.update_document_status(document_id, "queued")
+    background_tasks.add_task(_run_ingestion, document_id)
+    return repository.get_document(document_id) or {}
+
+
+@app.get("/api/jobs/{job_id}", dependencies=AUTH)
+def get_ingestion_job(job_id: str) -> dict:
+    job = get_knowledge_repository().get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Ingestion job not found.")
+    return job
 
 
 @app.get("/api/models", response_model=GeminiModelCatalog, dependencies=AUTH)
@@ -323,12 +452,18 @@ def _run_chat(request: ChatRequest, model_id: str) -> ChatResponse:
     workflow_option = (
         {"workflow_mode": request.mode} if request.mode != "auto" else {}
     )
+    workspace_option = (
+        {"workspace_id": request.workspace_id}
+        if request.workspace_id is not None
+        else {}
+    )
     result: AgentResult = get_agent().run_with_evidence(
         request.message,
         prepared.history,
         model_name=model_id,
         **mode_option,
         **workflow_option,
+        **workspace_option,
     )
     return _finish_chat(prepared, result)
 
@@ -476,12 +611,18 @@ def _stream_chat(
         workflow_option = (
             {"workflow_mode": request.mode} if request.mode != "auto" else {}
         )
+        workspace_option = (
+            {"workspace_id": request.workspace_id}
+            if request.workspace_id is not None
+            else {}
+        )
         for item in agent.stream_with_evidence(
             request.message,
             prepared.history,
             model_name=model_id,
             **mode_option,
             **workflow_option,
+            **workspace_option,
         ):
             if isinstance(item, tuple) and len(item) == 2 and item[0] == "result":
                 response = _finish_chat(prepared, item[1])

@@ -12,6 +12,7 @@ import { WelcomeScreen } from "./components/chat/WelcomeScreen";
 import { Sidebar } from "./components/layout/Sidebar";
 import { Topbar } from "./components/layout/Topbar";
 import { AboutPage } from "./components/layout/AboutPage";
+import { DocumentsPage } from "./components/layout/DocumentsPage";
 import { useChat } from "./hooks/useChat";
 import { useConversations } from "./hooks/useConversations";
 import { useHealth } from "./hooks/useHealth";
@@ -26,10 +27,11 @@ function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [activeView, setActiveView] = useState<"chat" | "about">("chat");
+  const [activeView, setActiveView] = useState<"chat" | "about" | "documents">("chat");
   const [keyPromptOpen, setKeyPromptOpen] = useState(false);
   const [keyInput, setKeyInput] = useState("");
   const [selectedMode, setSelectedMode] = useState<WorkflowMode>("auto");
+  const [selectedWorkspace, setSelectedWorkspace] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wasSendingRef = useRef(false);
   const noticeTimerRef = useRef<number | null>(null);
@@ -50,6 +52,7 @@ function App() {
     setActiveId: conversations.setActiveId,
     selectedModel: models.selectedModel,
     selectedMode,
+    selectedWorkspace,
     upsertConversation: conversations.upsertConversation,
     setApiOnline: health.setApiOnline,
     setGraphAvailable: health.setGraphAvailable,
@@ -223,6 +226,10 @@ function App() {
             setActiveView("about");
             setMobileNavOpen(false);
           }}
+          onOpenDocuments={() => {
+            setActiveView("documents");
+            setMobileNavOpen(false);
+          }}
           onToggleCollapsed={() =>
             setSidebarCollapsed((collapsed) => !collapsed)
           }
@@ -245,6 +252,8 @@ function App() {
           title={
             activeView === "about"
               ? "About PaperTrail"
+              : activeView === "documents"
+                ? "Documents"
               : activeConversation?.title ?? "New conversation"
           }
           models={models.models}
@@ -256,6 +265,13 @@ function App() {
         {activeView === "about" ? (
           <div className="chat-scroll about-scroll">
             <AboutPage />
+          </div>
+        ) : activeView === "documents" ? (
+          <div className="chat-scroll">
+            <DocumentsPage
+              selectedWorkspace={selectedWorkspace}
+              onSelectWorkspace={setSelectedWorkspace}
+            />
           </div>
         ) : (
           <>

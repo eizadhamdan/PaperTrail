@@ -24,6 +24,8 @@ from .config import (
 )
 from .gemini import generate_content_with_retry
 from .decisions.router import classify_intent
+from .knowledge.collections import get_knowledge_collection
+from .vector_store import get_embedding_model
 from .graph_store import (
     GraphUnavailableError,
     check_graph_connection,
@@ -137,6 +139,7 @@ class AgentResult:
 
 class PaperTrailState(TypedDict, total=False):
     user_query: str
+    workspace_id: str | None
     workflow_mode: Literal["auto", "general", "research", "documents", "data", "web"]
     task_type: str
     task_confidence: float
@@ -380,7 +383,7 @@ class PaperTrailAgent:
             workflow_map = {
                 "general": "general",
                 "research": "research",
-                "documents": "clarify",
+                "documents": "documents",
                 "data": "clarify",
                 "web": "general",
             }
@@ -406,6 +409,13 @@ class PaperTrailAgent:
                 history=state.get("conversation_history", []),
             )
             task_type = decision["task_type"]
+            query_text = state["user_query"].lower()
+            if task_type == "general_qa" and re.search(
+                r"\b(papers?|literature|research|retrieval|graph neural|knowledge graph|citations?|authors?)\b",
+                query_text,
+            ):
+                task_type = "literature_research"
+                decision["task_type"] = task_type
             if decision.get("requires_clarification"):
                 workflow = "clarify"
             elif task_type == "literature_research":
@@ -415,7 +425,7 @@ class PaperTrailAgent:
                     else "research"
                 )
             elif task_type == "document_qa":
-                workflow = "clarify"
+                workflow = "documents"
             elif task_type == "data_analysis":
                 workflow = "clarify"
             elif task_type == "coding":
@@ -434,6 +444,123 @@ class PaperTrailAgent:
             "needs_workspace_sources": decision.get("needs_workspace_sources"),
             "needs_calculation": decision.get("needs_calculation"),
             "complexity": decision.get("complexity", 0.0),
+        }
+
+    def _node_document_answer(self, state: PaperTrailState) -> dict[str, Any]:
+        query = state["user_query"]
+        workspace_id = state.get("workspace_id")
+        usage = list(state.get("llm_usage", []))
+        sources: list[dict[str, Any]] = []
+        evidence_blocks: list[str] = []
+        try:
+            query_embedding = get_embedding_model().encode(
+                [query],
+                normalize_embeddings=True,
+            ).tolist()
+            collection = get_knowledge_collection()
+            where = {"workspace_id": workspace_id} if workspace_id else None
+            results = collection.query(
+                query_embeddings=query_embedding,
+                n_results=8,
+                where=where,
+                include=["documents", "metadatas", "distances"],
+            )
+            ids = (results.get("ids") or [[]])[0]
+            documents = (results.get("documents") or [[]])[0]
+            metadatas = (results.get("metadatas") or [[]])[0]
+            distances = (results.get("distances") or [[]])[0]
+            for index, (chunk_id, text, metadata) in enumerate(
+                zip(ids, documents, metadatas)
+            ):
+                if not text:
+                    continue
+                source_number = len(sources) + 1
+                title = str(metadata.get("title") or "Workspace document")
+                page_number = metadata.get("page_number")
+                page_label = (
+                    f", page {int(page_number)}"
+                    if isinstance(page_number, (int, float)) and page_number > 0
+                    else ""
+                )
+                source = {
+                    "document_id": str(metadata.get("document_id") or ""),
+                    "title": title,
+                    "source_type": str(metadata.get("source_type") or "document"),
+                    "page_number": int(page_number) if isinstance(page_number, int) and page_number > 0 else None,
+                    "excerpt": text[:1_200],
+                    "evidence_id": str(chunk_id),
+                }
+                sources.append(source)
+                evidence_blocks.append(
+                    f"[D{source_number}] {title}{page_label}\n{text}"
+                )
+        except Exception as error:
+            logger.warning("Document retrieval failed: %s", error)
+
+        if evidence_blocks:
+            prompt = f"""
+            Answer the user's question using only the workspace evidence below.
+            Cite evidence with bracketed IDs such as [D1] and [D2].
+            If the evidence is insufficient, state that clearly.
+
+            USER QUESTION:
+            {query}
+
+            WORKSPACE EVIDENCE:
+            {chr(10).join(evidence_blocks)}
+            """
+            answer_basis = "workspace_sources"
+        else:
+            prompt = f"""
+            The user is asking about workspace documents, but no indexed document
+            evidence is available. Explain that no matching source was found and
+            suggest uploading a PDF, DOCX, TXT, or Markdown file.
+
+            USER QUESTION:
+            {query}
+            """
+            answer_basis = "model_knowledge"
+
+        try:
+            response = generate_content_with_retry(
+                self.client,
+                model=state["model_name"],
+                contents=prompt,
+            )
+            usage.append(
+                self._usage_record("document_answer", state["model_name"], response)
+            )
+            answer = response.text or "I could not generate a response."
+        except Exception as error:
+            logger.warning("Document answer generation failed: %s", error)
+            raise ModelUnavailableError(
+                "Gemini is temporarily unavailable; no answer was generated."
+            ) from error
+
+        retrieval = {
+            "request_id": state.get("request_id"),
+            "agent_mode": state.get("agent_mode", "router"),
+            "workflow": "documents",
+            "task_type": "document_qa",
+            "decision_trace": state.get("decision_trace", {}),
+            "answer_basis": answer_basis,
+            "sources": sources,
+            "attempt": 1,
+            "graph_queries": [],
+            "graph_result_count": 0,
+            "graph_records": [],
+            "graph_results_truncated": False,
+            "vector_hit_count": len(sources),
+            "vector_sources": [],
+            "fused_candidate_count": len(sources),
+            "reranked_papers": [],
+            "llm_usage": usage,
+            "errors": [],
+        }
+        return {
+            "answer_basis": answer_basis,
+            "llm_usage": usage,
+            "result": AgentResult(answer=answer, retrieval=retrieval),
         }
 
     def _node_general_answer(self, state: PaperTrailState) -> dict[str, Any]:
@@ -568,6 +695,7 @@ class PaperTrailAgent:
         nodes = {
             "intent_router": self._node_intent_router,
             "general_answer": self._node_general_answer,
+            "document_answer": self._node_document_answer,
             "contextualize": self._node_contextualize,
             "query_understanding": self._node_query_understanding,
             "react_agent": self._node_react_agent,
@@ -604,12 +732,14 @@ class PaperTrailAgent:
             lambda state: state["workflow"],
             {
                 "general": "general_answer",
+                "documents": "document_answer",
                 "research": "research_entry",
                 "research_with_web": "research_entry",
                 "clarify": "general_answer",
             },
         )
         workflow.add_edge("general_answer", END)
+        workflow.add_edge("document_answer", END)
         workflow.add_node(
             "research_entry",
             lambda state: {"standalone_query": state.get("user_query", "")},
@@ -1859,6 +1989,7 @@ class PaperTrailAgent:
         max_retries: int = 1,
         agent_mode: Literal["router", "react"] | None = None,
         workflow_mode: Literal["auto", "general", "research", "documents", "data", "web"] = "auto",
+        workspace_id: str | None = None,
     ) -> AgentResult:
         """Run the bounded retrieval workflow; at most one retry is supported."""
         final_state = self.app.invoke(
@@ -1869,6 +2000,7 @@ class PaperTrailAgent:
                 max_retries,
                 agent_mode,
                 workflow_mode,
+                workspace_id,
             )
         )
         return final_state["result"]
@@ -1881,6 +2013,7 @@ class PaperTrailAgent:
         max_retries: int = 1,
         agent_mode: Literal["router", "react"] | None = None,
         workflow_mode: Literal["auto", "general", "research", "documents", "data", "web"] = "auto",
+        workspace_id: str | None = None,
     ) -> Iterator[Any]:
         """Stream safe workflow progress, then return the grounded result."""
         final_state = None
@@ -1892,6 +2025,7 @@ class PaperTrailAgent:
                 max_retries,
                 agent_mode,
                 workflow_mode,
+                workspace_id,
             ),
             stream_mode=["custom", "values"],
         ):
@@ -1911,6 +2045,7 @@ class PaperTrailAgent:
         max_retries: int,
         agent_mode: Literal["router", "react"] | None = None,
         workflow_mode: Literal["auto", "general", "research", "documents", "data", "web"] = "auto",
+        workspace_id: str | None = None,
     ) -> PaperTrailState:
         normalized_query = user_query.strip()
         if not normalized_query or len(normalized_query) > 4_000:
@@ -1931,6 +2066,7 @@ class PaperTrailAgent:
         initial_state: PaperTrailState = {
             "user_query": normalized_query,
             "workflow_mode": workflow_mode,
+            "workspace_id": workspace_id,
             "standalone_query": normalized_query,
             "active_query": normalized_query,
             "model_name": model_name,

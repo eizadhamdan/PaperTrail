@@ -15,6 +15,7 @@ type UseChatOptions = {
   setActiveId: (id: string | null) => void;
   selectedModel: string;
   selectedMode: WorkflowMode;
+  selectedWorkspace: string | null;
   upsertConversation: (conversation: ConversationSummary) => void;
   setApiOnline: (online: boolean | null) => void;
   setGraphAvailable: (available: boolean | null) => void;
@@ -31,6 +32,7 @@ export function useChat({
   setActiveId,
   selectedModel,
   selectedMode,
+  selectedWorkspace,
   upsertConversation,
   setApiOnline,
   setGraphAvailable,
@@ -120,6 +122,7 @@ export function useChat({
         controller.signal,
         undefined,
         selectedMode,
+        selectedWorkspace ?? undefined,
       );
       upsertConversation(response.conversation);
       setMessages((current) => [

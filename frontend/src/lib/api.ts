@@ -159,6 +159,29 @@ export type GeminiModelCatalog = {
   models: GeminiModel[];
 };
 
+export type Workspace = {
+  id: string;
+  name: string;
+  description: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type KnowledgeDocument = {
+  id: string;
+  workspace_id: string;
+  source_type: string;
+  title: string;
+  file_name: string | null;
+  mime_type: string | null;
+  status: "queued" | "processing" | "indexed" | "failed";
+  storage_path: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  job_id?: string;
+};
+
 export class ApiRequestError extends Error {
   constructor(
     message: string,
@@ -167,6 +190,53 @@ export class ApiRequestError extends Error {
     super(message);
     this.name = "ApiRequestError";
   }
+}
+
+export async function listWorkspaces(): Promise<Workspace[]> {
+  const response = await apiFetch(`${apiBase}/api/workspaces`);
+  if (!response.ok) throw new Error("Could not load workspaces.");
+  return (await response.json()) as Workspace[];
+}
+
+export async function listDocuments(
+  workspaceId?: string,
+): Promise<KnowledgeDocument[]> {
+  const query = workspaceId
+    ? `?workspace_id=${encodeURIComponent(workspaceId)}`
+    : "";
+  const response = await apiFetch(`${apiBase}/api/documents${query}`);
+  if (!response.ok) throw new Error("Could not load documents.");
+  return (await response.json()) as KnowledgeDocument[];
+}
+
+export async function uploadDocument(
+  workspaceId: string,
+  file: File,
+): Promise<KnowledgeDocument> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await apiFetch(
+    `${apiBase}/api/documents?workspace_id=${encodeURIComponent(workspaceId)}`,
+    { method: "POST", body: form },
+  );
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as {
+      detail?: string;
+    } | null;
+    throw new ApiRequestError(
+      payload?.detail ?? "Could not upload the document.",
+      response.status,
+    );
+  }
+  return (await response.json()) as KnowledgeDocument;
+}
+
+export async function deleteDocument(documentId: string): Promise<void> {
+  const response = await apiFetch(
+    `${apiBase}/api/documents/${encodeURIComponent(documentId)}`,
+    { method: "DELETE" },
+  );
+  if (!response.ok) throw new Error("Could not delete the document.");
 }
 
 const apiBase = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
@@ -236,6 +306,7 @@ export async function sendChatMessage(
   retry = false,
   agentMode?: "router" | "react",
   mode: WorkflowMode = "auto",
+  workspaceId?: string,
 ): Promise<ChatResponse> {
   const response = await apiFetch(`${apiBase}/api/chat`, {
     method: "POST",
@@ -246,6 +317,7 @@ export async function sendChatMessage(
       model_id: modelId || undefined,
       agent_mode: agentMode,
       mode,
+      workspace_id: workspaceId,
       retry,
     }),
   });
@@ -272,6 +344,7 @@ export async function streamChatMessage(
   signal: AbortSignal,
   agentMode?: "router" | "react",
   mode: WorkflowMode = "auto",
+  workspaceId?: string,
 ): Promise<ChatResponse> {
   const response = await apiFetch(`${apiBase}/api/chat/stream`, {
     method: "POST",
@@ -285,6 +358,7 @@ export async function streamChatMessage(
       model_id: modelId || undefined,
       agent_mode: agentMode,
       mode,
+      workspace_id: workspaceId,
       retry,
     }),
     signal,
