@@ -1,20 +1,39 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { Banner } from "./components/ui/Banner";
 import { Composer } from "./components/chat/Composer";
 import { MessageList } from "./components/chat/MessageList";
 import { WelcomeScreen } from "./components/chat/WelcomeScreen";
 import { Sidebar } from "./components/layout/Sidebar";
 import { Topbar } from "./components/layout/Topbar";
+import { AboutPage } from "./components/layout/AboutPage";
+import { DocumentsPage } from "./components/layout/DocumentsPage";
 import { useChat } from "./hooks/useChat";
 import { useConversations } from "./hooks/useConversations";
+import { useDecisionModel } from "./hooks/useDecisionModel";
 import { useHealth } from "./hooks/useHealth";
 import { useModels } from "./hooks/useModels";
+import { saveCredentials } from "./lib/http";
+import type { WorkflowMode } from "./lib/api";
+import { PanelLeftOpen } from "lucide-react";
 
 function App() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [activeView, setActiveView] = useState<"chat" | "about" | "documents">("chat");
+  const [loginPromptOpen, setLoginPromptOpen] = useState(false);
+  const [username, setUsername] = useState("admin");
+  const [password, setPassword] = useState("");
+  const [selectedMode, setSelectedMode] = useState<WorkflowMode>("auto");
+  const [selectedWorkspace, setSelectedWorkspace] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const wasSendingRef = useRef(false);
   const noticeTimerRef = useRef<number | null>(null);
@@ -26,6 +45,7 @@ function App() {
     health.setApiOnline(false);
   }, [health.setApiOnline]);
   const models = useModels(reportError);
+  const decisionModel = useDecisionModel();
   const conversations = useConversations({
     onError: reportError,
     onApiUnavailable: markApiUnavailable,
@@ -34,6 +54,9 @@ function App() {
     activeId: conversations.activeId,
     setActiveId: conversations.setActiveId,
     selectedModel: models.selectedModel,
+    selectedDecisionModel: decisionModel.selectedDecisionModel,
+    selectedMode,
+    selectedWorkspace,
     upsertConversation: conversations.upsertConversation,
     setApiOnline: health.setApiOnline,
     setGraphAvailable: health.setGraphAvailable,
@@ -50,6 +73,13 @@ function App() {
     updateViewport();
     mediaQuery.addEventListener("change", updateViewport);
     return () => mediaQuery.removeEventListener("change", updateViewport);
+  }, []);
+
+  useEffect(() => {
+    const showLoginPrompt = () => setLoginPromptOpen(true);
+    window.addEventListener("papertrail:unauthorized", showLoginPrompt);
+    return () =>
+      window.removeEventListener("papertrail:unauthorized", showLoginPrompt);
   }, []);
 
   useEffect(() => {
@@ -107,6 +137,7 @@ function App() {
       chat.clearChat();
       setError(null);
       setNotice(null);
+      setActiveView("chat");
       setMobileNavOpen(false);
       textareaRef.current?.focus();
     }
@@ -114,6 +145,7 @@ function App() {
 
   async function openConversation(id: string) {
     if (isBusy) return;
+    setActiveView("chat");
     setError(null);
     setNotice(null);
     setMobileNavOpen(false);
@@ -159,6 +191,15 @@ function App() {
     chat.dismissFailed();
   }
 
+  function submitCredentials(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!username.trim() || !password) return;
+    saveCredentials(username.trim(), password);
+    setLoginPromptOpen(false);
+    setPassword("");
+    window.location.reload();
+  }
+
   return (
     <div className="app-shell">
       {mobileNavOpen && (
@@ -170,7 +211,7 @@ function App() {
         />
       )}
       <aside
-        className={`sidebar ${mobileNavOpen ? "sidebar-open" : ""}`}
+        className={`sidebar ${mobileNavOpen ? "sidebar-open" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}
         aria-hidden={isMobile && !mobileNavOpen}
         inert={isMobile && !mobileNavOpen}
       >
@@ -185,18 +226,61 @@ function App() {
           onOpen={(id) => void openConversation(id)}
           onDelete={(id) => void deleteConversation(id)}
           onClose={() => setMobileNavOpen(false)}
+          onOpenAbout={() => {
+            setActiveView("about");
+            setMobileNavOpen(false);
+          }}
+          onOpenDocuments={() => {
+            setActiveView("documents");
+            setMobileNavOpen(false);
+          }}
+          onToggleCollapsed={() =>
+            setSidebarCollapsed((collapsed) => !collapsed)
+          }
+          collapsed={sidebarCollapsed}
         />
       </aside>
+      {sidebarCollapsed && !isMobile && (
+        <button
+          className="sidebar-expand"
+          type="button"
+          onClick={() => setSidebarCollapsed(false)}
+          aria-label="Expand sidebar"
+        >
+          <PanelLeftOpen size={18} />
+        </button>
+      )}
 
       <main className="main-panel">
         <Topbar
-          title={activeConversation?.title ?? "New conversation"}
+          title={
+            activeView === "about"
+              ? "About PaperTrail"
+              : activeView === "documents"
+                ? "Documents"
+              : activeConversation?.title ?? "New conversation"
+          }
           models={models.models}
           selectedModel={models.selectedModel}
+          selectedDecisionModel={decisionModel.selectedDecisionModel}
           disabled={isBusy}
           onSelectModel={models.chooseModel}
+          onSelectDecisionModel={decisionModel.chooseDecisionModel}
           onOpenNavigation={() => setMobileNavOpen(true)}
         />
+        {activeView === "about" ? (
+          <div className="chat-scroll about-scroll">
+            <AboutPage />
+          </div>
+        ) : activeView === "documents" ? (
+          <div className="chat-scroll">
+            <DocumentsPage
+              selectedWorkspace={selectedWorkspace}
+              onSelectWorkspace={setSelectedWorkspace}
+            />
+          </div>
+        ) : (
+          <>
         <div
           className={`chat-scroll ${chat.messages.length === 0 ? "chat-scroll-empty" : ""}`}
         >
@@ -273,6 +357,8 @@ function App() {
             value={chat.draft}
             disabled={isBusy}
             isSending={chat.isSending}
+            mode={selectedMode}
+            onModeChange={setSelectedMode}
             onChange={chat.setDraft}
             onSubmit={chat.submitDraft}
             onStopGenerating={chat.stopGenerating}
@@ -283,7 +369,39 @@ function App() {
             original papers.
           </div>
         </footer>
+          </>
+        )}
       </main>
+      {loginPromptOpen && (
+        <div className="key-modal-backdrop" role="presentation">
+          <form className="key-modal" onSubmit={submitCredentials}>
+            <h2>Sign in to PaperTrail</h2>
+            <p>Use the username and password configured in the backend .env.</p>
+            <label>
+              Username
+              <input
+                type="text"
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                autoComplete="username"
+                autoFocus
+              />
+            </label>
+            <label>
+              Password
+              <input
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                autoComplete="current-password"
+              />
+            </label>
+            <button type="submit" disabled={!username.trim() || !password}>
+              Sign in
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

@@ -21,10 +21,17 @@ def test_graph_search_uses_fixed_parameterized_read_query(monkeypatch) -> None:
 
     query, parameters = calls[0]
     assert result == [{"paper_id": "W1"}]
-    assert parameters == {"terms": ["graph", "ai"], "limit": 12}
-    assert "$terms" in query
+    assert parameters == {
+        "searches": [
+            {"term": "graph", "query": "graph OR graph*"},
+            {"term": "ai", "query": "ai"},
+        ],
+        "per_term": 100,
+        "limit": 12,
+    }
+    assert "$searches" in query
     assert "$limit" in query
-    assert not re.search(r"\b(CREATE|MERGE|DELETE|SET|CALL)\b", query, re.IGNORECASE)
+    assert not re.search(r"\b(CREATE|MERGE|DELETE|SET)\b", query, re.IGNORECASE)
 
 
 def test_graph_search_rejects_empty_terms_and_oversized_limits() -> None:

@@ -37,6 +37,17 @@ textarea {
   font: inherit;
 }
 
+button:not(:disabled),
+select:not(:disabled),
+option:not(:disabled),
+[role="combobox"]:not([aria-disabled="true"]),
+[role="button"]:not([aria-disabled="true"]),
+[role="option"]:not([aria-disabled="true"]),
+[role="menuitem"]:not([aria-disabled="true"]),
+summary {
+  cursor: pointer;
+}
+
 button {
   color: inherit;
 }

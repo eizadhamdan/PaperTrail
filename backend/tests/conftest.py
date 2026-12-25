@@ -4,6 +4,11 @@ from papertrail import agent as agent_module
 
 
 @pytest.fixture(autouse=True)
+def disable_api_auth(monkeypatch):
+    monkeypatch.setenv("PAPERTRAIL_AUTH_DISABLED", "true")
+
+
+@pytest.fixture(autouse=True)
 def no_real_chroma_lookup(monkeypatch):
     """Keeps agent tests off the real ChromaDB.
 

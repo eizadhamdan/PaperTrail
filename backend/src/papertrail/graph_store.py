@@ -59,6 +59,18 @@ def check_graph_connection() -> bool:
         return False
 
 
+FULLTEXT_INDEX_QUERY = """
+CREATE FULLTEXT INDEX paper_search IF NOT EXISTS
+FOR (n:Paper|Author|Category|Concept) ON EACH [n.title, n.name]
+"""
+
+
+def ensure_search_index() -> None:
+    with get_neo4j_driver().session() as session:
+        session.run(FULLTEXT_INDEX_QUERY).consume()
+        session.run("CALL db.awaitIndexes(300)").consume()
+
+
 def import_triples_to_neo4j(json_path: str):
     """Hydrates local Neo4j instance with nodes and relationships from JSON."""
     driver = get_neo4j_driver()
@@ -81,6 +93,7 @@ def import_triples_to_neo4j(json_path: str):
         session.run(
             "CREATE CONSTRAINT IF NOT EXISTS FOR (m:Concept) REQUIRE m.name IS UNIQUE"
         )
+        ensure_search_index()
 
         print(f"Ingesting graph payload for {len(graph_data)} papers...")
 
@@ -146,8 +159,15 @@ if __name__ == "__main__":
         type=str,
         help="Path to graph triples JSON",
     )
+    parser.add_argument(
+        "--create-indexes",
+        action="store_true",
+        help="Create and await the Neo4j full-text search index",
+    )
     args = parser.parse_args()
     try:
+        if args.create_indexes:
+            ensure_search_index()
         if args.import_path:
             import_triples_to_neo4j(args.import_path)
     finally:

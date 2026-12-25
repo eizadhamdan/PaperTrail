@@ -38,7 +38,11 @@ EMBEDDING_MODEL_NAME=BAAI/bge-small-en-v1.5
 FRONTEND_ORIGIN=http://localhost:5173
 CHAT_HISTORY_DB=./data/chat_history.sqlite3
 PAPERTRAIL_VERIFY_CLAIMS=true
+PAPERTRAIL_USERNAME=admin
+PAPERTRAIL_PASSWORD=admin
 ```
+
+The frontend signs in with `PAPERTRAIL_USERNAME` and `PAPERTRAIL_PASSWORD`; both default to `admin` if unset. Change these values in the ignored project-root `.env` and restart the API for changes to take effect. Replace the default credentials before exposing PaperTrail beyond a trusted local environment. On the first API startup, PaperTrail securely generates any missing automation API key and webhook token and saves them in `.env`; existing non-empty values are preserved. Configure n8n with the generated automation key. Gemini and database credentials must still be obtained from their respective providers.
 
 `CHROMA_PERSIST_DIR` is relative to the backend process working directory. The default `./chroma_db` points to this folder's local persistent store. That store is generated/local state and is ignored by Git.
 

@@ -1,9 +1,25 @@
 import { parseSseChunk } from "./sse";
+import { apiFetch } from "./http";
 
 export type ChatTurn = {
   role: "user" | "assistant";
   content: string;
 };
+
+export type WorkflowMode =
+  | "auto"
+  | "general"
+  | "research"
+  | "documents"
+  | "data"
+  | "web";
+
+export const DECISION_MODELS = [
+  { id: "gemini-decision-1", display_name: "Gemini Decision 1" },
+  { id: "gemini-decision-2", display_name: "Gemini Decision 2" },
+] as const;
+
+export type DecisionModelId = (typeof DECISION_MODELS)[number]["id"];
 
 export type VectorSource = {
   paper_id: string;
@@ -15,6 +31,12 @@ export type VectorSource = {
 export type RetrievalTrace = {
   request_id?: string | null;
   agent_mode?: "router" | "react";
+  workflow?: string | null;
+  task_type?: string | null;
+  decision_trace?: Record<string, unknown> | null;
+  answer_basis?: string | null;
+  sources?: Record<string, unknown>[];
+  standalone_query?: string | null;
   route?: "graph" | "semantic" | "hybrid" | null;
   route_reason?: string | null;
   attempt?: number;
@@ -144,6 +166,29 @@ export type GeminiModelCatalog = {
   models: GeminiModel[];
 };
 
+export type Workspace = {
+  id: string;
+  name: string;
+  description: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type KnowledgeDocument = {
+  id: string;
+  workspace_id: string;
+  source_type: string;
+  title: string;
+  file_name: string | null;
+  mime_type: string | null;
+  status: "queued" | "processing" | "indexed" | "failed";
+  storage_path: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+  job_id?: string;
+};
+
 export class ApiRequestError extends Error {
   constructor(
     message: string,
@@ -154,11 +199,58 @@ export class ApiRequestError extends Error {
   }
 }
 
+export async function listWorkspaces(): Promise<Workspace[]> {
+  const response = await apiFetch(`${apiBase}/api/workspaces`);
+  if (!response.ok) throw new Error("Could not load workspaces.");
+  return (await response.json()) as Workspace[];
+}
+
+export async function listDocuments(
+  workspaceId?: string,
+): Promise<KnowledgeDocument[]> {
+  const query = workspaceId
+    ? `?workspace_id=${encodeURIComponent(workspaceId)}`
+    : "";
+  const response = await apiFetch(`${apiBase}/api/documents${query}`);
+  if (!response.ok) throw new Error("Could not load documents.");
+  return (await response.json()) as KnowledgeDocument[];
+}
+
+export async function uploadDocument(
+  workspaceId: string,
+  file: File,
+): Promise<KnowledgeDocument> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await apiFetch(
+    `${apiBase}/api/documents?workspace_id=${encodeURIComponent(workspaceId)}`,
+    { method: "POST", body: form },
+  );
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => null)) as {
+      detail?: string;
+    } | null;
+    throw new ApiRequestError(
+      payload?.detail ?? "Could not upload the document.",
+      response.status,
+    );
+  }
+  return (await response.json()) as KnowledgeDocument;
+}
+
+export async function deleteDocument(documentId: string): Promise<void> {
+  const response = await apiFetch(
+    `${apiBase}/api/documents/${encodeURIComponent(documentId)}`,
+    { method: "DELETE" },
+  );
+  if (!response.ok) throw new Error("Could not delete the document.");
+}
+
 const apiBase = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
 
 export async function checkApi(): Promise<ApiHealth> {
   try {
-    const response = await fetch(`${apiBase}/api/health`);
+    const response = await apiFetch(`${apiBase}/api/health`);
     if (!response.ok) {
       return { apiAvailable: false, graphAvailable: false };
     }
@@ -175,19 +267,19 @@ export async function checkApi(): Promise<ApiHealth> {
 }
 
 export async function getGeminiModels(): Promise<GeminiModelCatalog> {
-  const response = await fetch(`${apiBase}/api/models`);
+  const response = await apiFetch(`${apiBase}/api/models`);
   if (!response.ok) throw new Error("Could not load available Gemini models.");
   return (await response.json()) as GeminiModelCatalog;
 }
 
 export async function listConversations(): Promise<ConversationSummary[]> {
-  const response = await fetch(`${apiBase}/api/conversations`);
+  const response = await apiFetch(`${apiBase}/api/conversations`);
   if (!response.ok) throw new Error("Could not load saved conversations.");
   return (await response.json()) as ConversationSummary[];
 }
 
 export async function createConversation(): Promise<ConversationSummary> {
-  const response = await fetch(`${apiBase}/api/conversations`, {
+  const response = await apiFetch(`${apiBase}/api/conversations`, {
     method: "POST",
   });
   if (!response.ok) throw new Error("Could not create a conversation.");
@@ -197,7 +289,7 @@ export async function createConversation(): Promise<ConversationSummary> {
 export async function getConversation(
   conversationId: string,
 ): Promise<ConversationDetail> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${apiBase}/api/conversations/${encodeURIComponent(conversationId)}`,
   );
   if (!response.ok) throw new Error("Could not load this conversation.");
@@ -207,7 +299,7 @@ export async function getConversation(
 export async function removeConversation(
   conversationId: string,
 ): Promise<void> {
-  const response = await fetch(
+  const response = await apiFetch(
     `${apiBase}/api/conversations/${encodeURIComponent(conversationId)}`,
     { method: "DELETE" },
   );
@@ -220,8 +312,11 @@ export async function sendChatMessage(
   modelId: string,
   retry = false,
   agentMode?: "router" | "react",
+  mode: WorkflowMode = "auto",
+  workspaceId?: string,
+  decisionModelId?: DecisionModelId,
 ): Promise<ChatResponse> {
-  const response = await fetch(`${apiBase}/api/chat`, {
+  const response = await apiFetch(`${apiBase}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -229,6 +324,9 @@ export async function sendChatMessage(
       conversation_id: conversationId,
       model_id: modelId || undefined,
       agent_mode: agentMode,
+      mode,
+      workspace_id: workspaceId,
+      decision_model_id: decisionModelId,
       retry,
     }),
   });
@@ -254,8 +352,11 @@ export async function streamChatMessage(
   onEvent: (event: ChatStreamEvent) => void,
   signal: AbortSignal,
   agentMode?: "router" | "react",
+  mode: WorkflowMode = "auto",
+  workspaceId?: string,
+  decisionModelId?: DecisionModelId,
 ): Promise<ChatResponse> {
-  const response = await fetch(`${apiBase}/api/chat/stream`, {
+  const response = await apiFetch(`${apiBase}/api/chat/stream`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -266,6 +367,9 @@ export async function streamChatMessage(
       conversation_id: conversationId,
       model_id: modelId || undefined,
       agent_mode: agentMode,
+      mode,
+      workspace_id: workspaceId,
+      decision_model_id: decisionModelId,
       retry,
     }),
     signal,
